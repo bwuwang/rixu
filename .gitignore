@@ -24,3 +24,13 @@ google-services.json
 *.hprof
 tmp/
 preview/
+output/
+.DS_Store
+*.sqlite
+*.sqlite-*
+*.rixu
+*.pem
+*.p12
+*.key
+keystore.properties
+.gradle/

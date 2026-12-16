@@ -1,37 +1,40 @@
-# 日序 Android 工程
+# Android 开发说明
 
-本工程把日序工作区打包为 Android App。今日、随心记、清单、专注、长期计划与奖励、习惯、账本及本地助手在设备上可离线使用。打开「设置 → AI 服务」可选择 OpenAI、DeepSeek 或自定义兼容服务。自定义服务支持公网 HTTPS 基础地址或完整的 `/chat/completions` 端点。填入 API 密钥后，可刷新列表选择模型或手填模型 ID。测试通过后点击「保存并启用」，API 密钥由 Android Keystore 管理的密钥加密后保存，重新打开 App 时恢复连接。
+[返回项目首页](../README.md) · [架构](../docs/architecture.md) · [测试与发布](../docs/verification.md)
 
-## 构建
+## 环境
 
-安装 Node.js 24 或更新版本、JDK 17 或 21、已接受许可的 Android SDK Platform 36 和 SDK Build-Tools 36.0.0。将 SDK 路径设置为 `ANDROID_HOME`，或在 Android Studio 中打开 `android/` 后设置 SDK Location。Gradle Wrapper 固定为 9.4.1，Android Gradle 插件固定为 9.2.1。[Android Gradle 插件兼容性](https://developer.android.com/build/releases/agp-9-2-0-release-notes)
+- Node.js 24 与 npm。请从仓库根目录运行 `npm ci`，再启动 Android Studio。
+- JDK 17 或 21，Android SDK Platform 36、Build-Tools 36.0.0、Platform-Tools。
+- 使用仓库中的 Gradle Wrapper。SDK 路径通过 `ANDROID_HOME` 或未提交的 `android/local.properties` 指定。Windows 上若工具链不识别路径，优先用简短的英文目录。
+- 设备最低 Android 8.0（API 26）。Android System WebView 或 Chrome 内核需为 108 及以上。应用界面由 Compose 绘制，内部脚本仍需 WebView。
 
-Windows 上将整个项目放在纯英文路径再构建，Android Gradle 插件默认检查路径中的非 ASCII 字符。
+## 构建和调试
 
-从项目根目录运行以下命令。
+以下命令都在仓库根目录执行。Windows 将 `./android/gradlew` 换成 `./android/gradlew.bat`。
 
-```powershell
+```sh
 npm ci
-.\android\gradlew.bat -p android :app:assembleDebug
+./android/gradlew -p android :app:assembleDebug
 ```
 
-macOS 或 Linux 使用 `bash android/gradlew -p android :app:assembleDebug`。应用构建自动生成离线 HTML，调试安装包位于 `android/app/build/outputs/apk/debug/app-debug.apk`。
+首选独立包名安装到测试设备，避免影响已有的日序数据。先确认设备已选择并允许调试。
 
-从项目根执行 `node scripts/build-native.mjs` 可生成独立测试用的本地脚本和背景资源。实际 APK 使用 Gradle 的 `:app:bundleWorkspace` 任务构建。网页体验包只供桌面预览。
+```sh
+./android/gradlew -p android -PnativeVisualPreview :app:installDebug
+```
 
-## 并排安装设计版
+这个构建使用 `app.rixu.workspace.nativevisual`，存储与正式包隔离。调试 APK 位于 `android/app/build/outputs/apk/debug/`，本地签名不一定与现有安装相同。遇到签名冲突，请改用独立包名，不要卸载用户的正式应用。
 
-在上面的调试构建命令中加上 `-PdesignPreview` 会生成「日序 · 设计版」，包名为 `app.rixu.workspace.design`。它单独保存数据，可以与原应用并存。构建默认的 `app.rixu.workspace` 时省略这个参数。
+## 构建链
 
-## 安卓交互
+`android/app/build.gradle` 中的 `bundleWorkspace` 调用 `scripts/build-native.mjs`，将 `mobile/main.mjs` 及依赖写入构建目录。Gradle 将生成的资源打进 APK。不要手动修改生成文件。
 
-- 最低 Android 8.0（API 26），目标 API 36，要求 WebView 内核 108 或更新版本。
-- 1.1.0 的主页、任务、日历、专注、资料、对话、账本和设置通过 `NativeWorkspace.java` 生成 Android 视图。底栏提供今日、清单、新建、助手和更多。模型管理在「更多 → 模型连接」中。
-- Android 外层处理状态栏、手势区、刘海与软键盘安全区。系统返回优先交给输入法、当前弹层和页面历史。状态栏颜色和图标跟随时段主题。Android 关闭系统动效时，界面使用静态反馈。
-- 普通对话、临时消息、快捷入口和指定工具在联网时均交给当前 Agent。发送时通过 `ACCESS_NETWORK_STATE` 核对系统网络状态，确认断网后才启用本地助手。恢复联网后自动返回 Agent。模型缺失、凭据错误、限流或服务异常时提示处理和重试。
-- `mobile/` 负责视图描述和交互命令，`src/` 执行业务、数据存取和 Agent 调度。保留未加入视图树的 WebView 运行随包脚本，沿用 1.0 的 IndexedDB 和本地存储来源。脚本宿主禁止网络访问，内部操作在进程内调用。模型 HTTPS 请求通过 Android 原生层发送。只有用户打开网页链接时才进入独立浏览器进程。
-- `src/agent-queue.mjs` 维护每个会话的待发消息和取消状态。未发队列不跨进程恢复。对话中输入 @ 可引用最多 5 份资料、合计最多 24000 个字符，具体还受所选模型上下文窗口影响。
-- 未完成任务以实际排程结束时间为提醒点。全天任务在次日零点进入超时列表。Android 侧只保存后续触发时间，使用非精确闹钟，在重启后重新安排。日程标题不会出现在锁屏通知里。
-- 保存和打开账本文件使用系统文档选择器，访问范围是使用者选中的文件。每日记账提醒默认关闭，开启后按需申请通知权限，重启或时区变化后重新安排。清空提醒时间即可停用。
+- 修改 Kotlin 或 Java 时，检查原生布局与系统权限边界。
+- 修改脚本时，先跑对应 Node 测试。若新增共享模块，检查 Gradle 的输入列表，确保增量构建会重新打包。
+- 若 Gradle 找不到 Node，请在相同终端确认 `node --version`，并在调整 PATH 后重启 IDE 或 Gradle 守护进程。
+- 若内核版本过旧，请更新系统 WebView。没有模型连接时的手记页面是正常状态。
 
-本次交付包括源码、已锁定依赖的构建工程及 [可交互的网页体验](../preview/index.html)。真机安装、系统返回、软键盘及 TalkBack 的验收需使用已配置 SDK 的环境。
+## 本机数据
+
+保留脚本宿主来源、IndexedDB 库名和迁移路径。不要向仓库提交模型配置、数据库、导出的账单、调试日志、签名文件或 APK。真实设备上的升级、提醒、截图保护和进程中断场景单独记录验收结果。
