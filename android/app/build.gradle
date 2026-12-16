@@ -1,0 +1,70 @@
+// rixu-native-visual-preview: 2026-12-13
+plugins {
+    id 'com.android.application' version '9.2.1'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
+}
+
+abstract class BundleWorkspace extends Exec {
+    @OutputDirectory
+    abstract DirectoryProperty getAssetDirectory()
+}
+
+def webRoot = rootProject.projectDir.parentFile
+
+android {
+    namespace 'app.rixu.workspace'
+    compileSdk 36
+    buildFeatures { compose true }
+
+    defaultConfig {
+        applicationId 'app.rixu.workspace'
+        if (project.hasProperty('composePreview')) {
+            applicationIdSuffix '.composepreview'
+        } else if (project.hasProperty('nativeVisualPreview')) {
+            applicationIdSuffix '.nativevisual'
+        } else if (project.hasProperty('designPreview')) {
+            applicationIdSuffix '.design'
+        }
+        manifestPlaceholders = [appLabel: project.hasProperty('composePreview') ? '日序 · Compose 预览' : project.hasProperty('nativeVisualPreview') ? '日序 · 原生预览' : (project.hasProperty('designPreview') ? '日序 · 设计版' : '@string/app_name')]
+        minSdk 26
+        targetSdk 36
+        versionCode 21
+        versionName '1.2.1'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.15.0'
+    implementation 'androidx.activity:activity:1.10.1'
+    implementation platform('androidx.compose:compose-bom:2025.05.01')
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.animation:animation'
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'dev.chrisbanes.haze:haze:1.6.4'
+    debugImplementation 'androidx.compose.ui:ui-tooling'
+}
+
+def bundleWorkspace = tasks.register('bundleWorkspace', BundleWorkspace) {
+    assetDirectory.set(layout.buildDirectory.dir('generated/rixuAssets'))
+    workingDir webRoot
+    commandLine 'node', 'scripts/build-native.mjs', assetDirectory.file('index.html').get().asFile.path
+    inputs.files(fileTree(webRoot) {
+        include 'src/focus.mjs', 'mobile/**', 'src/agent-queue.mjs', 'src/agent-recovery.mjs', 'src/overdue.mjs'
+        include 'public/**', 'scripts/build-*.mjs', 'src/domain.mjs', 'src/finance.mjs', 'src/notes.mjs', 'src/assistant.mjs', 'src/context.mjs', 'src/bill-labels.mjs', 'src/agent-tools.mjs', 'src/schedule-query.mjs', 'src/model-services.mjs', 'src/preview.mjs', 'src/android-models.mjs', 'package-lock.json'
+        exclude 'public/build/**'
+    })
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(bundleWorkspace) { task -> task.assetDirectory }
+    }
+}

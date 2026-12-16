@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Leave room for the launcher's mask while keeping the calendar inside the safe circle. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:inset="12%">
+    <bitmap
+        android:src="@drawable/rixu_planner"
+        android:gravity="fill"
+        android:filter="true" />
+</inset>

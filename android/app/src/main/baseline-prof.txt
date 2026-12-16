@@ -1,0 +1,12 @@
+# Startup and tab-switch paths in the native workspace. Include generated Compose lambdas.
+HSPLapp/rixu/workspace/MainActivity;->onCreate(**)**
+HSPLapp/rixu/workspace/MainActivity;->receiveWorkspaceMessage(**)**
+HSPLapp/rixu/workspace/NativeWorkspace;->draw(**)**
+HSPLapp/rixu/workspace/CoastHost**->**(**)**
+HSPLapp/rixu/workspace/ui/screens/CoastTodayScreenKt**->**(**)**
+HSPLapp/rixu/workspace/ui/screens/CoastGenericScreenKt**->**(**)**
+HSPLapp/rixu/workspace/ui/components/CoastComponentsKt**->**(**)**
+HSPLapp/rixu/workspace/ui/icons/RixuIconsKt**->**(**)**
+HSPLapp/rixu/workspace/ui/theme/CoastThemeKt**->**(**)**
+HSPLapp/rixu/workspace/ui/theme/CoastPress**->**(**)**
+HSPLapp/rixu/workspace/ui/effects/CoastEffectsKt**->**(**)**

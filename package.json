@@ -1,0 +1,29 @@
+{
+  "name": "rixu-local",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build:web": "node scripts/build-experience.mjs",
+    "prestart": "npm run build:web",
+    "start": "node server.mjs",
+    "preview": "node scripts/build-preview.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "fake-indexeddb": "6.2.8",
+    "motion": "15.0.1"
+  },
+  "dependencies": {
+    "@tesseract.js-data/chi_sim": "1.0.0",
+    "dompurify": "3.5.1",
+    "fflate": "0.8.2",
+    "marked": "18.4.1",
+    "saxes": "6.0.0",
+    "tesseract.js-core": "6.1.2"
+  }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">日序</string>
+    <string name="webview_required">请更新 Android System WebView 或 Chrome，再重新打开日序。</string>
+</resources>
