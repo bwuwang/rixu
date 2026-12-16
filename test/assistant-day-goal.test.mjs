@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { applyAction,createInitialState,addDays,AppError } from "../src/domain.mjs";
 import { prepareAssistant,runAssistant,requestAgentReply } from "../src/assistant.mjs";
+import { runTool } from "./fixtures/chat-model.mjs";
 import { agendaQuestion } from "../src/schedule-query.mjs";
 
 const day="2026-12-13", yesterday="2026-12-12";
@@ -21,9 +22,9 @@ async function ask(state,input,send) {
   return runAssistant(state,input,reply);
 }
 
-test("昨天的计划有什么？本地、临时对话、手动工具都按日查询，并直接回复计划名称",()=>{
+test("昨天的计划有什么？常规、临时对话、手动工具都按日查询，并直接回复计划名称",()=>{
   for(const opts of [{},{temporary:true},{tool:"today.read"}]) {
-    const result=runAssistant(sample(),{day,text:question,...opts});
+    const result=runTool(sample(),{day,text:question,...opts});
     assert.equal(result.trace[0].id,"today.read");
     assert.equal(result.trace[0].date,yesterday);
     assert.match(result.trace[0].label,/昨天/);
@@ -89,19 +90,19 @@ test("具体日期、跨年、闰日、为空、筛选和同一会话追问",()=
     const date=addDays(today,-1);
     const state=createInitialState(date);
     for (const text of [question,"查一下昨天的日程","昨天有什么安排",date+"的计划有哪些？"]) {
-      const r=runAssistant(state,{day:today,text});
+      const r=runTool(state,{day:today,text});
       assert.equal(r.trace[0].date,date);
       assert.match(r.reply,/出门散步/);
     }
-    const follow=runAssistant(state,{day:today,text:"那今天呢？"});
+    const follow=runTool(state,{day:today,text:"那今天呢？"});
     assert.match(follow.reply,/没有计划记录/);
     assert.doesNotMatch(follow.reply,/出门散步/);
   }
-  const done=runAssistant(sample(),{day,text:"昨日已完成的任务有哪些"});
+  const done=runTool(sample(),{day,text:"昨日已完成的任务有哪些"});
   assert.equal(done.trace[0].rows.length,1);
-  const iso=runAssistant(sample(),{day,text:yesterday,tool:"today.read"});
+  const iso=runTool(sample(),{day,text:yesterday,tool:"today.read"});
   assert.match(iso.reply,/昨天的早会/);
-  assert.throws(()=>runAssistant(sample(),{day,text:"2026-02-30的计划有哪些？"}),/有效日期/);
+  assert.throws(()=>runTool(sample(),{day,text:"2026-02-30的计划有哪些？"}),/有效日期/);
 });
 
 test("只固定明确的单日读取，聊天、举例和复合指令仍由模型判断",()=>{
@@ -121,7 +122,7 @@ test("创建早睡长期计划，短目标和不同说法都能生成草稿，�
         assert.equal(p.requireLocal,true);
         assert.deepEqual(p.tools[0].function.parameters.properties.tool.enum,["goals.draft"]);
         return response;
-      }):runAssistant(state,input);
+      }):runTool(state,input);
       assert.equal(result.trace[0].id,"goals.draft");
       assert.equal(result.proposals.length,1);
       const [proposal]=result.proposals;
@@ -137,8 +138,8 @@ test("创建早睡长期计划，短目标和不同说法都能生成草稿，�
       assert.equal(state.goals[0].reward,"一本书");
     }
   }
-  assert.equal(runAssistant(sample(),{day,text:"加一个长期计划"}).proposals.length,0);
-  assert.equal(runAssistant(sample(),{day,text:create,temporary:true}).proposals.length,0);
+  assert.equal(runTool(sample(),{day,text:"加一个长期计划"},"goals.draft").proposals.length,0);
+  assert.equal(runTool(sample(),{day,text:create,temporary:true}).proposals.length,0);
   const state=sample();
   await assert.rejects(ask(state,{day,text:create},()=>mock({text:"已创建"})),{status:502});
   assert.equal(state.proposals.length,0);

@@ -20,7 +20,9 @@ const tap=(elem,fields={})=>{assert.ok(elem?.a);return window.runAction(shot().f
 assert.equal(shot().coastUi.ratio,.2);
 assert.deepEqual(shot().body,[], 'Coast should not send a duplicate legacy agenda');
 assert.ok(shot().coastUi.tasks.some(t=>t.time==='08:00'));
-assert.ok(shot().coastUi.extras.some(x=>x.t==='问助手'));
+assert.ok(!shot().coastUi.extras.some(x=>x.t==='问助手'));
+assert.ok(find(x=>x.icon==='assistant'&&x.a));
+assert.ok(shot().coastUi.tasks.some(t=>t.shortAction&&!t.done&&!t.fixed&&t.next>10));
 assert.ok(find(x=>x.icon==='tasks'&&x.a));
 const toggles=()=>ui.M.s.tasks.filter(t=>t.done).length;
 const before=toggles();

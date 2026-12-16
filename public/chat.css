@@ -19,6 +19,11 @@
 .chat-sun { display:block; width:48px; margin:0 auto 16px; color:var(--chat-ink) }
 .chat-sun g { transform-origin:24px 26px }
 .conversation .chat-start h2 { font-size:clamp(23px,6vw,30px); font-weight:570; letter-spacing:-.035em }
+.conversation .chat-start p,.conversation .chat-locked p { margin:10px 6px; font-size:14px; line-height:1.65; color:var(--chat-muted); text-align:center }
+.conversation .chat-locked { padding:8px; }
+.chat-locked .composer-bar[hidden],.chat-locked textarea[hidden] { display:none }
+.manual-chat-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:6px }
+.manual-chat-actions .button { font-size:14px; min-height:42px; padding-inline:12px }
 .prompt-list { margin:27px auto 0; display:grid; text-align:left; width:min(100%,300px) }
 .prompt-list .starter-tool {
   display:grid; grid-template-columns:22px minmax(0,1fr) 18px; gap:13px; min-height:51px;

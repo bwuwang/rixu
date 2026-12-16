@@ -1,4 +1,4 @@
-import {M,uid,txt,btn,row,card,pair,field,page,register,go,draw,back,act,adopt,request,date,plus,idOf,confirm,pick,toast,head,front} from "./ui.mjs";
+import {M,uid,txt,btn,row,card,pair,field,page,register,go,home,draw,back,act,adopt,request,date,plus,idOf,confirm,pick,toast,head,front} from "./ui.mjs";
 const close=async(type,values)=>{await act(type,values);back();};
 const tick=b=>b?"✓":"○";
 function goalForm(d){
@@ -28,17 +28,18 @@ function habitCard(h){
 }
 function note(d){
   const n=d.n,v=d.fields||{},model=M.models.selected;
+  const smart=!d.manual&&!M.models.offline&&M.s.flags.assistant&&M.s.settings.noteModelArchive&&!!M.models.connectionId;
   d.topic??=n?.topicId||"";
   return page(n?"编辑随心记":"随心记",[
     n&&field("title","标题",v.title??n.title),
     field("text","记下此刻的想法…",v.text??n?.text,"multiline",{max:8000}),
     n&&field("tags","用空格分隔标签",v.tags??n.tags.join(" ")),
     n&&pair("归档主题",idOf(M.s.noteTopics,d.topic)?.name||"未归档",()=>pick("选择主题",[["","未归档"],...M.s.noteTopics.map(t=>[t.id,t.name])],id=>d.topic=id,d.topic||"")),
-    !n&&txt(M.s.settings.noteModelArchive&&M.models.connectionId?"将由 "+model.model+" 阅读本条记录并整理":"在本机整理","quiet"),
+    !n&&txt(smart?"将由 "+model.model+" 阅读本条记录并整理":"仅在本机保存和整理","quiet"),
     n&&btn("删除记录",()=>confirm("删除记录","这条随心记会从本机移除。",()=>close("note.remove",{id:n.id,version:n.version})),"danger")
   ],[btn("保存",async values=>{
     if(n)return close("note.edit",{...values,id:n.id,version:n.version,tags:values.tags.split(/[\s,，]+/).filter(Boolean),topicId:d.topic});
-    const res=await act("note.create",{text:values.text,archiveModel:{provider:model.id,model:model.model}});
+    const res=await act("note.create",{text:values.text,...(smart?{archiveModel:{provider:model.id,model:model.model}}:{})});
     back();
     void request("notes/archive",{id:res.noteId,version:1,requestId:uid()}).then(r=>{adopt(r);if(front()==="notes")draw();}).catch(e=>toast(e.message));
   },"primary")]);
@@ -51,18 +52,25 @@ function preview(d){
   const name=({goal:"长期计划",task:"待办",plan:"时间安排",habit:"习惯改善",ledger:"记账",memory:"记忆",focus:"专注","task-status":"任务状态"})[t];
   const attr=(key,hint,val=a[key])=>val!=null&&editable?field(key,hint,v[key]??val):val!=null&&txt(val);
   return page(name+"预览",[
-    attr("title","标题"),attr("date","日期"),attr("time","开始时间"),attr("step","第一步"),
+    t==="focus"?txt(a.title,"heading"):attr("title","标题"),attr("date","日期"),attr("time","开始时间"),attr("step","第一步"),
+    t==="focus"&&a.estimate&&txt("原估时 "+a.estimate+" 分钟  ·  已投入 "+a.invested+" 分钟","quiet"),
     a.duration&&txt("时长（分钟）","small"),attr("duration","时长"),
     a.minutes&&txt("本轮 "+a.minutes+" 分钟"),attr("reward","奖励"),
     ...(a.milestones||[]).map((m,i)=>attr("milestone"+i,"里程碑 "+(i+1),m.title)),
     ...(a.changes||[]).map(c=>{const task=idOf(M.s.tasks,c.taskId),sel=d.chosen.includes(c.taskId);
-      return pair(task?.title||c.title,(task?.time||"待安排")+"   →   "+c.time+"  ·  "+c.minutes+" 分钟",()=>{d.chosen=sel?d.chosen.filter(k=>k!==c.taskId):d.chosen.concat(c.taskId);},tick(sel));}),
+      const detail=(c.beforeDate&&c.beforeDate!==a.day?c.beforeDate+" ":"")+(c.before||"待安排")+" → "+c.time+"  ·  "+c.minutes+" 分钟"+
+        (c.remainingAfter>0?"\n另有 "+c.remainingAfter+" 分钟待安排":"");
+      return pair(task?.title||c.title,detail,editable?()=>{d.chosen=sel?d.chosen.filter(k=>k!==c.taskId):d.chosen.concat(c.taskId);}:null,editable?tick(sel):"");}),
     a.maxDays!=null&&txt("每周最多发生天数","small"),attr("maxDays","天数"),attr("alternative","替代动作"),
     t==="ledger"&&txt((a.direction==="income"?"收入":"支出")+"  ·  "+a.category),
     t==="ledger"&&attr("amount","金额",(a.cents/100).toFixed(2)),
     attr("content","记忆内容"),
     !editable&&txt(p.status==="applied"?"已应用":"已关闭","brand")
-  ],editable?[row(btn("放弃",()=>close("proposal.decide",{id:p.id,dismiss:true}),"quiet"),btn("确认应用",values=>{
+  ],editable?[row(btn("放弃",()=>close("proposal.decide",{id:p.id,dismiss:true}),"quiet"),btn(t==="focus"?"开始专注":"确认应用",async values=>{
+    if(t==="focus"){
+      await act("proposal.decide",{id:p.id});
+      M.day=date();home("today");return;
+    }
     const fields={...values};
     if(t==="goal")fields.milestones=a.milestones.map((m,i)=>({...m,title:values["milestone"+i]??m.title}));
     for(const key of ["duration","maxDays"])if(key in fields)fields[key]=Number(fields[key]);

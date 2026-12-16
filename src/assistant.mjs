@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { taskFocusMinutes, maxFocusMinutes } from "./focus.mjs";
+import { focusProgress, focusTotals, maxFocusMinutes } from "./focus.mjs";
 import { buildContext, parseAgentPlan, meterCall, meteringKey, excerptLimits, excerptSource, excerptText } from "./context.mjs";
 import { runToolConversation } from "./agent-tools.mjs";
 import { agendaDate, agendaQuestion, agendaWhen, agendaFilter } from "./schedule-query.mjs";
@@ -166,17 +166,45 @@ function requestedFocusMinutes(text) {
 }
 
 function focusDraft({ state, context, matches }) {
-  const name = quoted(context.command) || quoted(context.text);
-  const task = name ? namedItem(state.tasks, name) : nextTaskFor(state, context.day);
-  if (!task || task.done) return clarify("请选择一项还没完成的任务，再开始专注。");
+  if (state.focus) return clarify("今日页还有一轮专注，请先继续、记录或结束它。");
+  const resume = /(?:接着|继续)(?:做)?(?:上次|上一轮)|上次的专注/.test(context.command);
+  const name = quoted(context.command) || (!resume && quoted(context.text));
+  const recent = resume && state.focusLog?.findLast(entry=>!entry.undone);
+  if (resume && !name && !recent) return clarify("还没有确认过的专注记录。想先从哪件事开始？");
+  const task = name ? namedItem(state.tasks, name) : recent ?
+    state.tasks.find(t=>t.id===recent.taskId) : nextTaskFor(state, context.day);
+  if (!task || task.done || task.fixed) return clarify("请选择一项未完成、非固定的待办，再开始专注。");
   // Only user-selected durations override the task, including in model tool calls.
   const explicit = requestedFocusMinutes(context.command);
   const preferred = explicit===null && /按.{0,6}(?:偏好|习惯|记忆)|照旧/.test(context.command) &&
     matches.find(item=>/专注|番茄钟/.test(item.content) && requestedFocusMinutes(item.content)!==null);
-  const minutes = explicit ?? (preferred ? requestedFocusMinutes(preferred.content) : taskFocusMinutes(task));
+  const {invested,estimate,left,next} = focusProgress(task, focusTotals(state));
+  if (!left && explicit===null) return clarify(`「${task.title}」已确认投入 ${invested} 分钟，达到原估时。做完了吗？如果还需要时间，请指定追加几分钟。`);
+  const minutes = explicit ?? (preferred ? Math.min(next,requestedFocusMinutes(preferred.content)) : next);
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > maxFocusMinutes) return clarify(`一次专注可设置为 1 到 ${maxFocusMinutes} 分钟，请填写整数。`);
-  return draft("focus", { taskId: task.id, title: task.title, version: task.version, minutes },
-    `已为「${task.title}」准备 ${minutes} 分钟。确认后开始计时。`, { memoryIds: preferred ? [preferred.id] : [] });
+  const progress=invested ? `之前已确认投入 ${invested} 分钟，按原估时还剩 ${left} 分钟。` : "";
+  return draft("focus", { taskId: task.id, title: task.title, version: task.version, minutes, invested, estimate },
+    progress+`已为「${task.title}」准备 ${minutes} 分钟。确认后开始计时。`, { memoryIds: preferred ? [preferred.id] : [] });
+}
+
+function readFocus({state,context}) {
+  const day=agendaDate(context.command,context.day)||agendaDate(context.text,context.day)||context.day;
+  const daily=focusTotals(state, day), totals=focusTotals(state);
+  const name=quoted(context.command)||quoted(context.text);
+  const task=name && namedItem(state.tasks,name);
+  if(name&&!task)return clarify("请给出能唯一识别的任务名称。");
+  const tasks=task?[task]:state.tasks.filter(t=>daily.has(t.id));
+  const rows=tasks.map(t=>{
+    const {invested,estimate,left}=focusProgress(t,totals);
+    const status=t.done?"任务已完成":left?`预计还需 ${left} 分钟`:"已达估时，任务待确认";
+    return row(t.title,`当日 ${daily.get(t.id)||0} 分钟 · 累计 ${invested} / 预计 ${estimate} 分钟 · ${status}`);
+  });
+  const minutes=tasks.reduce((sum,t)=>sum+(daily.get(t.id)||0),0);
+  const label=day===context.day?"今天":day;
+  const current=state.focus && (!task || task.id===state.focus.taskId) && day===context.day;
+  const summary=rows.length===1 ? `${label} · 「${rows[0].label}」${rows[0].detail}。` :
+    `${label}已确认投入 ${minutes} 分钟。`;
+  return answer(summary+(current?"当前计时还未确认，不计入合计。":""),{rows});
 }
 
 function captureLedger({ state, context, input }) {
@@ -309,7 +337,8 @@ function reviewDay({ state, context }) {
   const tasks = state.tasks.filter((item) => item.date === day);
   const done = tasks.filter((item) => item.done);
   const next = nextTaskFor(state, context.day);
-  return answer(`${day === context.day ? "今天" : day.slice(5)}完成 ${done.length} / ${tasks.length} 项。${next ? `接下来可以从「${next.title}」开始。` : "有空时可以补记新的待办。"}`,
+  const invested=[...focusTotals(state,day).values()].reduce((a,b)=>a+b,0);
+  return answer(`${day === context.day ? "今天" : day.slice(5)}完成 ${done.length} / ${tasks.length} 项。${invested?"确认投入 "+invested+" 分钟。":""}${next ? `接下来可以从「${next.title}」开始。` : "有空时可以补记新的待办。"}`,
     { rows: taskRows(done), page: "today" });
 }
 
@@ -355,6 +384,7 @@ const assistantTools = Object.fromEntries([
   ["tasks.capture", "添加待办", "日程与待办", "添加待办：明天借一本书", "confirm", "", captureTask],
   ["tasks.status", "更新任务状态", "日程与待办", "把「复习英语错题」标记完成", "confirm", "", changeTask],
   ["focus.begin", "开始专注", "日程与待办", "帮我开始专注", "confirm", "", focusDraft],
+  ["focus.progress", "查看专注投入", "日程与待办", "今天确认投入了多少分钟？", "read", "", readFocus],
   ["bills.prepare", "导入账单", "文件", "导入账单表格或截图", "confirm", "", ()=>
     ({status:"clarify",message:"选择账单文件或粘贴截图，我会在本机识别、分类和查重，等你核对后再导入。"})],
   ["ledger.capture", "一句话记账", "账本", "午饭花了 28 元", "confirm", "", captureLedger],
@@ -419,6 +449,9 @@ function directToolRequest(state,thread,command,day) {
   if(asksDevice(command))return {tool:"device.status",text:command};
   if(importRequest(command))return {tool:"bills.prepare",text:"导入账单"};
   if(allSchedules(command))return {tool:"tasks.search",text:"全部日程"};
+  if (/^(?:今天|昨天|今日|昨日)(?:我)?(?:确认投入|专注|实际投入)了?多少分钟[？?。]*$/.test(command))
+    return {tool:"focus.progress",text:command};
+  if (/^(?:请|帮我)?继续上次的?专注[。！!]*$/.test(command)) return {tool:"focus.begin",text:command};
   const followup=thread && /^(?:那|那么|换成|再看|再查)?(?:昨天|昨日|明日|今天|今日|明天|前天|后天)(?:的呢|呢|的|吧)?[？?！!。]*$/.test(command)
     && state.messages.findLast(m=>m.threadId===thread.id && m.who==="assistant")?.trace?.some(t=>t.id==="today.read");
   if (agendaQuestion(command,Boolean(followup))) {
@@ -432,15 +465,25 @@ function directToolRequest(state,thread,command,day) {
   return null;
 }
 
-export function checkChatModel(input, {selected, error}, connectionId) {
-  if (error) throw new AppError(error, 503);
+export function chatUnavailable(reason, detail) {
+  const message = reason === "offline"
+    ? "当前无网络，助手暂时无法对话。可以先手动记录，联网后再发送。"
+    : "尚未连接模型。请先在设置中连接模型，或手动记录。";
+  const error = new AppError(detail || message, 503);
+  error.chatUnavailable = reason;
+  return error;
+}
+
+export function checkChatModel(input, {selected, error, offline, standalone}, connectionId) {
+  if (offline && !standalone) throw chatUnavailable("offline");
+  if (error || !connectionId || !selected || selected.id === "local") {
+    throw chatUnavailable("unconfigured", error);
+  }
   const expected = input.chatModel;
   if (expected && (expected.id !== selected.id || expected.model !== selected.model || expected.base !== selected.base ||
       (expected.connectionId && expected.connectionId!==connectionId))) {
     throw new AppError("模型连接已更改，请确认当前模型后重新发送。", 409);
   }
-  if (selected.id === "local") throw new AppError("联网时由 Agent 处理消息，请先在模型设置中连接并启用模型。", 422);
-  if (!connectionId) throw new AppError("模型连接未就绪，请在设置中重新启用。", 503);
 }
 
 export function prepareAssistant(state, input, connected = false) {
@@ -457,24 +500,22 @@ export function prepareAssistant(state, input, connected = false) {
   const explicit=input.tool || input.mode==="ledger" || input.mode==="plan" ? selectAssistantTools(command,input)[0] : "";
   const requiredTool=explicit ? {tool:explicit,text:command} : directToolRequest(state,thread,command,day);
   const privateTool=explicit.startsWith("ledger.") || explicit==="bills.prepare";
-  const useModel = connected;
   const attachments=input.attachments??[];
   if(!Array.isArray(attachments)||attachments.length>5||attachments.some(item=>!item ||
     typeof item.name!=="string" || item.name.length>160 || typeof item.text!=="string" || !item.text.trim()) ||
     attachments.reduce((n,f)=>n+f.text.length,0)>24000)throw new AppError("每次最多引用 5 份资料，共 24000 字。请拆分后发送。");
-  if(attachments.length && (!useModel||privateTool||!input.chatModel?.connectionId))throw new AppError("资料引用需要联网并连接当前模型，不能和账单工具一起发送。",409);
+  if(attachments.length && (!connected||privateTool||!input.chatModel?.connectionId))throw new AppError("资料引用需要联网并连接当前模型，不能和账单工具一起发送。",409);
   if (input.references!=null && (!Array.isArray(input.references) || input.references.length>excerptLimits.count)) {
     throw new AppError("请检查添加到对话的片段。");
   }
-  if (input.references?.length && (!useModel || !thread || explicit)) throw new AppError("请在原模型对话中使用这些片段。",409);
-  const tools = useModel ? [] : requiredTool ? [requiredTool.tool] : selectAssistantTools(command, input);
-  if (!temporary && tools.includes("memory.save") && memoryRequest(command)) memoryContent(memoryRequest(command));
+  if (input.references?.length && (!connected || !thread || explicit)) throw new AppError("请在原模型对话中使用这些片段。",409);
+  if (!connected) throw chatUnavailable("unconfigured");
   const simpleChat=Boolean(greeting&&!rest)||/^(?:请)?(?:解释(?:一下)?|翻译(?:一下)?|润色(?:一下)?|讲(?:个|一个)(?:故事|笑话)|帮我写(?:一段|个)|说说(?:看|为什么))/.test(command)||
     /^[^\n？?]{1,32}(?:是什么意思|是什么概念)[？?。]?$/.test(command);
-  const streamPlain=useModel&&input.streamReply===true&&simpleChat&&!requiredTool&&!explicit&&!input.shareSchedule&&
+  const streamPlain=input.streamReply===true&&simpleChat&&!requiredTool&&!explicit&&!input.shareSchedule&&
     !attachments.length&&!input.references?.length&&selectAssistantTools(command,input).length===0;
-  return { text, command, device:input.device, attachments, streamPlain, greetedOnly: Boolean(greeting && !rest), role, temporary, thread, day, tools, useModel, requiredTool,
-    explicit, privateTool, shareSchedule:useModel && !privateTool && input.shareSchedule===true, from:input.from, references:input.references };
+  return { text, command, device:input.device, attachments, streamPlain, role, temporary, thread, day, requiredTool,
+    explicit, privateTool, shareSchedule:!privateTool && input.shareSchedule===true, from:input.from, references:input.references };
 }
 
 // Resolve ranges from the saved source, never from client-supplied quote text.
@@ -579,43 +620,19 @@ function evaluateLocalTool(state,context,tool,step,input,messageId) {
   return {...outcome,status};
 }
 
-function localReply(state, context) {
-  if (context.greetedOnly) return "你好！有什么我可以帮你的？";
-  const message = context.command.replace(/[\s。.!！?？~～…]+$/u, "");
-  if (/^(?:谢谢你?|感谢你?|多谢)[啊呀啦了]?$/.test(message)) return "不客气！";
-  if (/^(?:拜拜|再见|晚安)$/.test(message)) return message === "晚安" ? "晚安，休息好。" : "再见，有需要再来。";
-  if (/^(?:你是谁|你(?:会|能|可以)做(?:什么|哪些事))$/.test(message)) {
-    return "我是日序的助手。我可以查日程和待办，也能帮你起草计划或账目，确认后再保存。";
-  }
-  const previous = context.thread && state.messages.filter((item) => item.threadId === context.thread.id && item.who === "assistant").at(-1);
-  if (previous && /上一(?:条|轮)|刚才|接着|继续/.test(message)) {
-    const pending = state.proposals.filter((item) => item.status === "pending" && previous.proposalIds?.includes(item.id));
-    if (pending.length) return `上一轮还有 ${pending.length} 张操作卡等你确认。可以回看，也可以给出新的条件。`;
-    if (previous.trace?.length) return `上一轮用过「${previous.trace.map((item) => item.label).join("、")}」。你可以告诉我想接着查哪一项。`;
-  }
-  if (!/^(?:那[，,\s]*|请问)?(?:(?:今天|现在|接下来|我|应该|该|可以|要|先)\s*)*(?:做(?:点|些)?什么|干(?:什么|嘛)|(?:从哪[里儿]?|怎么)开始|下一步(?:做什么|怎么做))$/.test(message)) {
-    return "我可以帮你查安排、添加待办或起草计划。你想先处理哪一件事？";
-  }
-  const task = nextTaskFor(state, context.day);
-  if (!task) return "今天没有待开始的任务。可以先添加一项，或从右侧选择一个工具。";
-  return context.role.id === "coach" ? `先从「${task.title}」试一小步。${task.step || "把需要的东西准备好就行。"}` :
-    `当前可以优先做「${task.title}」。${task.step || "可以先花几分钟写下第一步。"}`;
-}
-
-export function runAssistant(workspace, input, upstream = null) {
+export function runAssistant(workspace, input, upstream) {
+  if (!upstream) throw chatUnavailable("unconfigured");
   const state = upgradeWorkspace(workspace);
-  const context = prepareAssistant(state, input, upstream !== null);
-  const references=resolveExcerpts(state,context,upstream?.connectionId).map(item=>item.range);
-  if (!context.useModel) upstream = null;
-  else if (typeof upstream.text !== "string" || !upstream.text.trim() || !upstream.model) {
+  const context = prepareAssistant(state, input, true);
+  const references=resolveExcerpts(state,context,upstream.connectionId).map(item=>item.range);
+  if (typeof upstream.text !== "string" || !upstream.text.trim() || !upstream.model) {
     throw new AppError("模型没有返回有效回复，请重试。", 502);
   }
-  let plan = upstream ? (upstream.plainReplyOnly ? null : upstream.steps || parseAgentPlan(upstream.text)) : context.requiredTool && [context.requiredTool];
-  if (upstream && context.requiredTool) {
+  let plan = upstream.plainReplyOnly ? null : upstream.steps || parseAgentPlan(upstream.text);
+  if (context.requiredTool) {
     if (plan?.length!==1 || plan[0].tool!==context.requiredTool.tool) throw new AppError("Agent 未调用指定工具，请重新发送。",502);
     plan=[context.requiredTool];
   }
-  if (plan) context.tools=plan.map(step=>step.tool);
   const thread = context.temporary ? null : context.thread || startThread(state, context.role.id, input);
   const messageId = randomUUID();
   const replies = [];
@@ -623,8 +640,8 @@ export function runAssistant(workspace, input, upstream = null) {
   const trace = [];
   const memoryIds = new Set();
   if (plan?.length===0) replies.push("模型返回的操作不完整或超出允许范围，未执行。请补充时间或目标后再试。");
-  for (const [i,id] of context.tools.entries()) {
-    const step=plan?.[i];
+  for (const step of plan || []) {
+    const id = step.tool;
     const tool = assistantTools[id];
     const outcome=evaluateLocalTool(state,context,tool,step,input,messageId);
     replies.push(outcome.message);
@@ -650,14 +667,14 @@ export function runAssistant(workspace, input, upstream = null) {
     for(const step of trace) if(step.date) step.inline=false;
     replies.splice(0,replies.length,upstream.synthesis);
   }
-  if (!replies.length) replies.push(context.useModel ? upstream.text : localReply(state, context));
+  if (!replies.length) replies.push(upstream.text);
   if(upstream?.scheduleTooLarge) replies.push("完整日程超出当前模型的上下文，本轮未发送这份结果。可在上方展开全部记录，或指定日期缩小范围。");
 
   if (plan && proposals.length>1 && proposals.every(p=>p.type==="task") && proposals.length===plan.length) {
     replies.splice(0,replies.length,`整理了 ${proposals.length} 项待办，请逐项核对时间后添加。`);
   }
   const reply = [...new Set(replies)].join("\n");
-  const model = upstream?.model || "本地助手";
+  const model = upstream.model;
   const charges=upstream?.selected ? (upstream.meters || [upstream]).map(call=>meterCall(state, {
     id:call.callId || randomUUID(),day:context.day,model:upstream.selected,usage:call.usage,
     purpose:"chat",price:upstream.price
@@ -685,7 +702,7 @@ export function runAssistant(workspace, input, upstream = null) {
     ...base, id: agentId, who: "assistant", text: reply, trace, model, memoryIds: result.memoryIds,
     ...(usage ? {usage,contextInfo:upstream.contextInfo} : {}),
     ...(context.attachments.length?{private:true}:{}),
-    ...(upstream && plan ? {modelText:plan.length && !upstream.shared && !context.privateTool ? upstream.text : ""} : {}),
+    ...(plan ? {modelText:plan.length && !upstream.shared && !context.privateTool ? upstream.text : ""} : {}),
     proposalIds: proposals.map((proposal) => proposal.id),
   });
   // Compact request context independently of the visible conversation archive.

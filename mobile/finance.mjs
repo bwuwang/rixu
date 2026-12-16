@@ -1,5 +1,5 @@
 import {choice} from "./ui.mjs";
-import {M,uid,txt,btn,row,card,pair,field,page,register,go,replace,draw,back,act,request,date,clock,plus,idOf,confirm,pick,toast,head,front,post} from "./ui.mjs";
+import {M,txt,btn,row,card,pair,field,page,register,go,replace,draw,back,act,date,clock,plus,idOf,confirm,pick,toast,head,front,post} from "./ui.mjs";
 import {activeBook,inBook,categoryList,periodFor,reportRange,financeMonth,bookTotals,bookBalances} from "../src/finance.mjs";
 import {tableData,toCSV,workbook,sealBook,unsealBook,calculateAmount} from "../public/ledger-data.mjs";
 import {patternDigest} from "../public/ledger-lock.mjs";
@@ -61,17 +61,13 @@ function guard(d){
 M.importBill=(name,bytes)=>{
   const discard=()=>bytes.fill(0);
   const start=()=>{
-    const requestId=uid(),controller=new AbortController(),account=book();
-    const state={dispose:()=>{controller.abort();discard();void request("assistant/turn",{requestId,stop:true}).catch(()=>{});}};
+    const controller=new AbortController(),account=book();
+    const state={dispose:()=>{controller.abort();discard();}};
     go("ledgerImport",state);
     const {signal}=controller;
     void (async()=>{
       try{
-        const {id,model,base}=M.models.selected;
-        const r=await request("assistant",{text:"导入账单",temporary:true,requestId,tool:"bills.prepare",
-          chatModel:{id,model,base,connectionId:M.models.connectionId}});
-        if(signal.aborted)return;
-        if(!r.result.trace?.some(t=>t.id==="bills.prepare"&&t.status==="clarify"))throw Error(r.result.reply||"请先调用账单工具");
+        // A file explicitly picked for manual import needs no conversation or model request.
         const image=/\.(png|jpe?g|webp)$/i.test(name);
         const batch=image?receiptBatch(await readReceipt(new Blob([bytes]),signal),account):readBill(bytes,account);
         if(signal.aborted)return;

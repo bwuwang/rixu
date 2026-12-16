@@ -48,8 +48,9 @@ internal fun CoastAssistantScreen(
     val open by rememberUpdatedState { onAction(screen.optString("openHistory")) }
     val state = key(screen.optString("key")) { rememberLazyListState() }
     val empty = ui.optBoolean("empty")
+    val blocked = ui.optString("blocked").isNotEmpty()
     val scope = screen.optString("scope")
-    var menu by remember(scope, covered) { mutableStateOf("") }
+    var menu by remember(scope, covered, blocked) { mutableStateOf("") }
     PanelBack(!covered && menu.isNotEmpty()) { menu = "" }
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -94,7 +95,8 @@ internal fun CoastAssistantScreen(
                     WebIcon("down", p.caption, 15.dp)
                 }
             }
-            ChatIconButton("chatNew", "新对话", Modifier.coastGlass(24.dp, .60f)) { onAction(ui.optString("create")) }
+            if (blocked) Spacer(Modifier.width(46.dp))
+            else ChatIconButton("chatNew", "新对话", Modifier.coastGlass(24.dp, .60f)) { onAction(ui.optString("create")) }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             val compact = maxHeight < 375.dp
@@ -103,7 +105,12 @@ internal fun CoastAssistantScreen(
                 Column(Modifier.fillMaxSize().then(blur).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     CoastIllustration(CoastSpot.WHALE, Modifier.size(if (compact) 96.dp else 176.dp), float = !covered && menu.isEmpty())
-                    BasicText("今天想做点什么？", style = CoastType.display(p.ink, 23))
+                    BasicText(if (blocked) ui.optString("source") else "今天想从哪一步开始？",
+                        style = CoastType.display(p.ink, if (blocked) 20 else 23))
+                    if (blocked) {
+                        Spacer(Modifier.height(9.dp))
+                        BasicText("可以手动记录，也可以查看历史对话", style = CoastType.body(p.caption, 14))
+                    }
                     Spacer(Modifier.height(if (compact) 12.dp else 20.dp))
                     if (!compact) ui.arrayObjects("suggestions").forEach { button ->
                         Row(Modifier.padding(bottom = 9.dp).coastGlass(24.dp, .65f, 2.dp)
@@ -140,7 +147,34 @@ internal fun CoastAssistantScreen(
                     onMenu = { menu = it }, onAction = { menu = ""; onAction(it) })
             }
         }
-        Composer(ui, input, scope, fields, menu, { menu = it }, onAction, covered)
+        if (blocked) ManualEntry(ui, empty, onAction)
+        else Composer(ui, input, scope, fields, menu, { menu = it }, onAction, covered)
+    }
+}
+
+@Composable
+private fun ManualEntry(ui: JSONObject, empty: Boolean, onAction: (String) -> Unit) {
+    val p = LocalCoastPalette.current
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+        .coastGlass(28.dp, .86f, 6.dp).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(if (empty) "手动记录" else ui.optString("source"), Modifier.weight(1f),
+                style = CoastType.body(p.ink, 15, FontWeight.SemiBold))
+            BasicText(ui.optString("connectLabel"), Modifier.clip(CircleShape)
+                .coastTactileClickable { onAction(ui.optString("connect")) }.padding(horizontal = 10.dp, vertical = 12.dp),
+                style = CoastType.body(p.accent, 14, FontWeight.SemiBold))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            for ((key, title, icon) in listOf(Triple("manualTask", "添加待办", "add"), Triple("manualNote", "随心记", "chatNew"))) {
+                Row(Modifier.weight(1f).clip(CircleShape).background(p.accentSoft)
+                    .coastTactileClickable { onAction(ui.optString(key)) }.heightIn(min = 48.dp).padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    WebIcon(icon, p.accent, 18.dp)
+                    BasicText(title, style = CoastType.body(p.accent, 15, FontWeight.SemiBold))
+                }
+            }
+        }
     }
 }
 

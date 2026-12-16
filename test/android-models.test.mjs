@@ -6,7 +6,7 @@ import { createPreviewApi } from "../src/preview.mjs";
 
 const day = "2026-12-12";
 const catalog = [{ id: "openai", label: "OpenAI", base: "https://api.openai.com/v1" }];
-const local = { id: "local", label: "日序本地助手", model: "规则模式" };
+const local = { id: "local", label: "未连接模型", model: "" };
 const selected = { id: "openai", label: "OpenAI", model: "gpt-test" };
 
 function androidWorkspace() {

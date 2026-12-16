@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import { AppError, applyAction, dayKey, createInitialState, exposeAdmin, exposeState, finishNoteArchive, pendingNote, upgradeWorkspace } from "./domain.mjs";
 import { meterCall } from "./context.mjs";
 import { balancePlan, balanceResult } from "./model-services.mjs";
-import { assistantCatalog, labelBillOnce, checkChatModel, prepareAssistant, requestAgentReply, readAssistantResult, recordInterruptedTurn, runAssistant } from "./assistant.mjs";
+import { assistantCatalog, labelBillOnce, chatUnavailable, checkChatModel, prepareAssistant, requestAgentReply, readAssistantResult, recordInterruptedTurn, runAssistant } from "./assistant.mjs";
 import { newAgentTurn, agentTurnStatus, checkAgentTurn } from "./agent-tools.mjs";
 
 const legacyKey = "rixu-preview-01";
 const storeName = "workspace";
 const workspaceKey = "snapshot";
-const previewModels = { selected: { id: "local", label: "日序本地助手", model: "规则模式" }, catalog: [] };
+const previewModels = { selected: { id: "local", label: "未连接模型", model: "" }, catalog: [] };
 const offlineModels = { models: {...previewModels, offline:true, standalone:true}, connectionId: "" };
 const unavailableModels = { ...offlineModels, models: { ...previewModels, error: "暂时无法读取模型连接，请重试或在设置中检查 AI 服务。" } };
 const previewModelActions = new Map([
@@ -225,7 +225,7 @@ export function createPreviewApi({
         let chatInput = { ...input, day, device:status.models.device };
         let reply = null;
         let modelResult = null;
-        if ((chat || archive) && modelGateway) {
+        if (chat || (archive && modelGateway)) {
           // IndexedDB transactions cannot stay open while waiting for a provider.
           const snapshot = await transactPreview(db, false, (stored, store, read, respond) => {
             const { state, receipts } = readWorkspace(stored, day);
@@ -243,48 +243,43 @@ export function createPreviewApi({
               status = await modelStatus();
               modelResult = { connectionId: connectionId === status.connectionId ? connectionId : null, value, offline };
             }
-          } else if (!snapshot.receipt && status.models.offline!==true) {
+          } else if (!snapshot.receipt) {
             checkChatModel(input, status.models, status.connectionId);
-            const context = prepareAssistant(state, chatInput, !!status.connectionId);
-            if (context.useModel) {
-              const { connectionId } = status;
-              chatInput = { ...chatInput, roleId: context.role.id, threadId: context.thread?.id || "", newThread: !context.thread };
-              try {
-                reply = await requestAgentReply(state, context, status.models.selected, connectionId,
-                  pack => modelGateway.reply(pack,turn.controller.signal),turn);
-                status = await modelStatus();
-                checkAgentTurn(turn);
-                turn.closed=true;
-                if (reply?.connectionId !== connectionId || status.connectionId !== connectionId) {
-                  throw new AppError("模型连接已变更，请重新发送。", 409);
-                }
-              } catch (error) {
-                if(error.offline && !turn.controller.signal.aborted && !turn.meters.length) status=await modelStatus(true);
-                turn.closed=true;
-                if(error.offline && status.models.offline===true && !turn.meters.length) {
-                  checkAgentTurn(turn);
-                  reply=null;
-                } else {
-                  await transactPreview(db, true, (stored, store) => {
-                    const { state: latest, receipts } = readWorkspace(stored, day);
-                    recordInterruptedTurn(latest,turn,day);
-                    writeWorkspace(latest, receipts, store);
-                  }).catch(() => {});
-                  throw error;
-                }
+            const context = prepareAssistant(state, chatInput, true);
+            const { connectionId } = status;
+            chatInput = { ...chatInput, roleId: context.role.id, threadId: context.thread?.id || "", newThread: !context.thread };
+            try {
+              reply = await requestAgentReply(state, context, status.models.selected, connectionId,
+                pack => modelGateway.reply(pack,turn.controller.signal),turn);
+              status = await modelStatus();
+              checkAgentTurn(turn);
+              if (reply?.connectionId !== connectionId || status.connectionId !== connectionId) {
+                throw new AppError("模型连接已变更，请重新发送。", 409);
               }
+            } catch (error) {
+              const disconnected = error.offline && !turn.controller.signal.aborted;
+              if (!disconnected || turn.meters.length) {
+                await transactPreview(db, true, (stored, store) => {
+                  const { state: latest, receipts } = readWorkspace(stored, day);
+                  recordInterruptedTurn(latest,turn,day);
+                  writeWorkspace(latest, receipts, store);
+                }).catch(() => {});
+              }
+              throw disconnected ? chatUnavailable("offline") : error;
+            } finally {
+              turn.closed=true;
             }
           }
         }
 
-        return transactPreview(db, writing || (temporary && !!reply), (stored, store, read, respond) => {
+        return transactPreview(db, writing || temporary, (stored, store, read, respond) => {
           const { state, receipts } = readWorkspace(stored, day);
           const workspace = () => ({ state: exposeState(state, day), models: status.models, tools: assistantCatalog });
           if (path === "/api/state") return respond(workspace());
           if (path === "/api/admin") return respond({ admin: exposeAdmin(state) });
           if (temporary) {
             const result=runAssistant(state,chatInput,reply);
-            if(reply) writeWorkspace(state,receipts,store);
+            writeWorkspace(state,receipts,store);
             return respond({result,models:status.models,tools:assistantCatalog});
           }
           const response = (result) => ({ ...workspace(), admin: exposeAdmin(state), result });

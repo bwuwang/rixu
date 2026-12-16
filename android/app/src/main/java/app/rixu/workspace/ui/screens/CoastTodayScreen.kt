@@ -211,6 +211,14 @@ fun CoastTodayScreen(
                 )
             }
 
+            ui.optJSONObject("activeFocus")?.let { focus ->
+                item(key = "coast-current-focus") {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        renderExtraNode(focus)
+                    }
+                }
+            }
+
             // Unified Squircle Agenda Sheet
             item(key = "coast-agenda-card") {
                 Column(
@@ -306,6 +314,7 @@ fun CoastTodayScreen(
                                 last = index == tasks.lastIndex,
                                 onAction = onAction
                             )
+                            FocusContinuity(task, onAction)
                         }
                     }
 
@@ -867,7 +876,12 @@ private fun CoastTaskTimelineRow(
                 Spacer(Modifier.height(4.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BasicText(
-                        text = if (task.optBoolean("fixed")) "固定时段" else "${task.optInt("duration")} 分钟",
+                        text = when {
+                            task.optBoolean("fixed") -> "固定时段"
+                            task.optInt("invested") <= 0 || done -> "${task.optInt("duration")} 分钟"
+                            task.optInt("next") == 0 -> "已达估时"
+                            else -> "接着做 ${task.optInt("next")} 分钟"
+                        },
                         style = CoastType.caption(palette.caption, 11)
                     )
                     val category = task.optString("category")
@@ -893,9 +907,45 @@ private fun CoastTaskTimelineRow(
             // Focus Play Trigger
             val startAction = task.optString("startAction")
             if (startAction.isNotEmpty()) {
-                CoastStartButton("开始专注") { onAction(startAction) }
+                CoastStartButton(if (task.optInt("next") > 0) "开始专注" else "追加时间") { onAction(startAction) }
             } else {
                 Spacer(Modifier.width(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FocusContinuity(task: JSONObject, onAction: (String) -> Unit) {
+    val history = task.optString("historyAction")
+    val brief = task.optString("shortAction")
+    if (history.isEmpty() && brief.isEmpty()) return
+    val palette = LocalCoastPalette.current
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 18.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (history.isNotEmpty()) {
+            val invested = task.optInt("invested")
+            val estimate = task.optInt("estimate").coerceAtLeast(1)
+            Column(Modifier.weight(1f).clip(CoastShapes.Control)
+                .coastTactileClickable(onClickLabel = "查看专注记录") { onAction(history) }
+                .heightIn(min = 48.dp).padding(horizontal = 8.dp), verticalArrangement = Arrangement.Center) {
+                BasicText("已投入 $invested / 预计 $estimate 分钟",
+                    style = CoastType.caption(palette.caption, 12, FontWeight.Medium))
+                Spacer(Modifier.height(5.dp))
+                Box(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape).background(palette.soft)) {
+                    Box(Modifier.fillMaxWidth((invested.toFloat() / estimate).coerceIn(0f, 1f))
+                        .fillMaxHeight().background(Brush.horizontalGradient(listOf(palette.accent, palette.accentEnd))))
+                }
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (brief.isNotEmpty()) {
+            Box(Modifier.clip(CircleShape).coastTactileClickable { onAction(brief) }
+                .heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                BasicText(if (history.isEmpty()) "先做 10 分钟" else "再做 10 分钟",
+                    Modifier.clip(CircleShape).background(palette.accentSoft).padding(horizontal = 13.dp, vertical = 8.dp),
+                    style = CoastType.body(palette.accent, 13, FontWeight.SemiBold))
             }
         }
     }

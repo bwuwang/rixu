@@ -8,6 +8,17 @@ const thread=()=>idOf(M.s.threads,M.s.settings.threadId);
 const role=()=>M.s.settings.roleId;
 const key=()=>temp||thread()?.id||M.s.settings.draftId||"initial-"+role();
 const inChat=()=>M.tab==="assistant"&&!M.screen;
+function chatBlock(){
+  if(!M.s.flags.assistant)return "paused";
+  if(M.models.offline)return "offline";
+  if(!M.models.connectionId||M.models.error||M.models.selected.id==="local")return "unconfigured";
+  return "";
+}
+const blockTitle={offline:"当前离线，暂时无法对话",unconfigured:"连接模型后即可对话",paused:"助手已暂停"};
+async function reconnect(){
+  await load();
+  if(chatBlock())toast(blockTitle[chatBlock()]);
+}
 function reset(){selected=[];tool=null;quote=null;share=false;revision++;}
 function leaveTemp(){
   if(!temp)return;
@@ -57,6 +68,7 @@ const jobs=turnQueue({
       adopt(value);M.syncReminders();return value.result;
     }catch(error){
       ledger.finish(job.id,{uncertain:error instanceof TypeError||error?.retryable===true||error?.status>=500});
+      if(error.chatUnavailable||error.offline)await load().catch(()=>{});
       throw error;
     }finally{clearTimeout(timer);}
   },
@@ -88,6 +100,7 @@ function selectThread(t){
   return act("thread.select",{id:t.id},true).then(()=>{leaveTemp();reset();home("assistant");});
 }
 async function newThread(){
+  if(chatBlock()){home("assistant");toast(blockTitle[chatBlock()]);return;}
   const previous=key();
   if(temp||thread()||!M.s.settings.draftId||jobs.items(previous).length)await act("thread.new",{},true);
   leaveTemp();reset();M.historyLimit=36;
@@ -117,11 +130,9 @@ function chooseTool(t) {
   if(!inChat())home("assistant");
 }
 function quoteAction(m) {
-  if(temp||m.private||m.trace?.length||m.modelText!=null||!m.id)return "";
+  if(chatBlock()||temp||m.private||m.trace?.length||m.modelText!=null||!m.id)return "";
   const reference=excerptSource(m,thread(),M.models.connectionId);
-  // Local messages have no provider reference. Only an explicit selection goes into the editable draft.
-  const local=!m.connectionId&&!M.models.connectionId;
-  if(!reference&&!local)return "";
+  if(!reference)return "";
   return on(({_picked})=>{
     const whole=excerptText(m);
     const match=/^(\d+):(\d+)$/.exec(_picked||"");
@@ -129,17 +140,12 @@ function quoteAction(m) {
     if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<=start||end>whole.length)
       throw Error("请重新选择要引用的文字");
     if(end-start>excerptLimits.size)throw Error("片段过长，请缩短选区");
-    if(reference){
-      if(!excerptSource(m,thread(),M.models.connectionId))throw Error("来源已变化，请重新选择");
-      quote={id:m.id,start,end,comment:""};
-    }else{
-      const draft="> "+whole.slice(start,end).replaceAll("\n","\n> ")+"\n"+(M.drafts.get(key())||"");
-      if(draft.length>1000)throw Error("输入框放不下，请选择较短的片段");
-      M.drafts.set(key(),draft);revision++;
-    }
+    if(!excerptSource(m,thread(),M.models.connectionId))throw Error("来源已变化，请重新选择");
+    quote={id:m.id,start,end,comment:""};
   });
 }
 async function send(values,insert=false) {
+  if(chatBlock())return toast(blockTitle[chatBlock()]);
   let text=(values.message??"").trim();
   if(!text&&!selected.length)return toast("请输入消息");
   if(text.length>1000)throw Error("消息请控制在 1000 字内");
@@ -167,7 +173,7 @@ function jobCard(j){
   return card(txt(j.payload.text,"",{lines:4}),
    ...j.payload.attachments.map(f=>txt("@ "+f.name,"small")),
    pending&&j.partial&&txt(j.partial,"",{selectable:true}),
-   row(txt(j.error||j.label||status[j.status],"quiet"),failed&&btn("重试",()=>jobs.retry(j),"link",{w:58}),
+   row(txt(j.error||j.label||status[j.status],"quiet"),failed&&!chatBlock()&&btn("重试",()=>jobs.retry(j),"link",{w:58}),
      j.status!=="stopping"&&btn(pending?"停止":"移除",()=>{void jobs.remove(j);},"link",{w:58})));
 }
 function message(m){
@@ -190,13 +196,18 @@ function message(m){
 function conversation(){
   const messages=temp?temporary:M.s.messages.filter(m=>m.threadId===thread()?.id);
   const lane=key(),pending=jobs.items(lane),isRunning=pending[0]?.status==="running";
-  const now=M.models,source=now.offline?"离线 · 本地助手":now.selected.id==="local"?"连接模型":now.selected.model;
+  const now=M.models,blocked=chatBlock(),source=blocked?blockTitle[blocked]:now.selected.model;
   const jump=!!M.jump;M.jump=false;
   const visible=messages.slice(-(M.historyLimit||36));
   const body=[messages.length>visible.length&&btn("显示更早消息",()=>{M.historyLimit=(M.historyLimit||36)+30;}),...visible.flatMap(message),...pending.map(jobCard)];
   const empty=!messages.length&&!pending.length;
-  const suggestions=empty?["昨天的计划有什么？","创建早睡长期计划","现在几点了？"].map((q,i)=>
-    btn(q,()=>{M.drafts.set(lane,q);revision++;},"surface",{icon:["today","moon","clock"][i]})):[];
+  const last=empty&&!temp&&M.s.focusLog?.findLast(r=>!r.undone);
+  const previous=last&&idOf(M.s.tasks,last.taskId);
+  const canContinue=previous&&!previous.done&&!previous.fixed&&!M.s.focus;
+  const prompts=temp?["帮我拆解一个目标","我有点累，怎么开始？","陪我复盘今天"]:
+    [canContinue?"继续上次专注":"我有 20 分钟，帮我重新安排",last?"今天确认投入了多少分钟？":"这周想早点睡，怎么开始？","今天没按计划走，陪我复盘"];
+  const suggestions=empty&&!blocked?prompts.map((q,i)=>
+    btn(q,()=>{M.drafts.set(lane,q);revision++;},"surface",{icon:["clock","moon","today"][i]})):[];
   const quoteSource=quote&&idOf(messages,quote.id);
   const chips=[
     selected.length>1?btn("已引用 "+selected.length+" 份资料",()=>go("selectedFiles"),"soft",{icon:"layers",expand:true}):
@@ -205,15 +216,18 @@ function conversation(){
     tool&&btn(tool.label,()=>{tool=null;},"soft",{icon:"spark"}),
   ].filter(Boolean);
   const mention=!temp?on(()=>go("files",{mention:true})):"";
-  const input=field("message",isRunning?"补充要求或排队发送":temp?"发送临时消息":"发消息给日序",M.drafts.get(lane)||"","chat",{max:1000,mention});
+  const input=field("message",isRunning?"补充要求或排队发送":temp?"发送临时消息":"说说你的计划，或卡住的地方",M.drafts.get(lane)||"","chat",{max:1000,mention});
   const chatUi={
+    blocked,manualTask:on(()=>go("task",{day:date()})),manualNote:on(()=>go("note",{manual:true})),
+    connect:on(blocked==="offline"?reconnect:()=>go(blocked==="paused"?"settings":"model")),
+    connectLabel:blocked==="offline"?"检查网络":blocked==="paused"?"打开设置":"连接模型",
     empty,suggestions,chips,isRunning,temporary:!!temp,canSendFile:!!selected.length,source,
     title:temp?"临时对话":idOf(M.s.roles,role())?.name||"助手",
     role:on(selectRole),create:on(newThread),files:on(()=>go("files")),settings:on(()=>go("tools")),
-    model:on(()=>go("model")),send:on(v=>send(v)),supplement:isRunning?on(v=>send(v,true)):"",
+    model:on(()=>go("model")),send:blocked?"":on(v=>send(v)),supplement:!blocked&&isRunning?on(v=>send(v,true)):"",
     notice:selected.length?"发送后，本次引用的正文会交给 "+source:temp?"由当前模型处理，离开即清除，不存入历史。":"",
     share:!isRunning&&!tool&&now.connectionId&&!now.offline?on(()=>{share=!share;}):"",sharing:share,
-    tools:M.tools.filter(t=>!temp||t.effect==="read").map(t=>({id:t.id,label:t.label,example:t.example,a:on(()=>chooseTool(t))}))
+    tools:blocked?[]:M.tools.filter(t=>!temp||t.effect==="read").map(t=>({id:t.id,label:t.label,example:t.example,a:on(()=>chooseTool(t))}))
   };
   return page("助手",body,[input],{key:"chat-"+lane,scope:lane+"-"+revision,end:true,jump,
     chatUi,openHistory:on(()=>go("history",{drawer:true})),top:[]});

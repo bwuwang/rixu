@@ -123,7 +123,7 @@ const entryCategories = ["餐饮", "交通", "学习", "购物", "娱乐", "其�
 const ui = {
   state: null, models: null, admin: null, tools: [], category: "", managingCategories: false, taskView: "all", habitWeek: 0,
   dialog: "", dialogData: null, busy: false, panel: "tools", toolId: "", draft: "", quickDraft: "",
-  chatRevision: 0, temporary: false, tempMessages: [], shareSchedule: false,
+  chatRevision: 0, temporary: false, tempMessages: [], shareSchedule: false, chatFailure: "",
   noteQuery: "", noteTopic: "", noteTag: "", jot: "",
 };
 
@@ -196,6 +196,7 @@ async function request(path, data, day = localDay()) {
   if (!response.ok) {
     const error = new Error(result?.error || "本地服务暂不可用，请重试。");
     error.status = response.status;
+    error.chatUnavailable = result?.chatUnavailable;
     error.retryable = response.status >= 500 || response.status === 429;
     throw error;
   }
@@ -244,6 +245,7 @@ function assign(result) {
   if (ui.category && !categoryFor(ui.category)) ui.category = "";
   if (!ui.state?.categories?.length) ui.managingCategories = false;
   if (result.models) {
+    if (ui.models?.connectionId !== result.models.connectionId) ui.chatFailure="";
     if (ui.shareSchedule && (ui.models.connectionId!==result.models.connectionId ||
         ["id","model","base"].some(key=>ui.models.selected[key]!==result.models.selected[key]))) ui.shareSchedule=false;
     ui.models = result.models;
@@ -544,6 +546,7 @@ function todayView() {
 }
 
 function quickComposer() {
+  if (chatBlock()) return "";
   return `<form class="card quick-composer" data-form="quick-chat">
     <label for="quick-chat">${icon("assistant")}<span>问助手</span></label>
     <input id="quick-chat" name="text" type="text" maxlength="1000" required value="${h(ui.quickDraft)}" placeholder="例如：我只有 30 分钟，帮我重新安排">
@@ -857,7 +860,7 @@ function memorySources(message, role, thread) {
 function chatMessage(item, role, thread) {
   const agent = item.who === "assistant";
   const canAdd=chat.excerpts?.canAdd(item,thread);
-  const source = !item.model || item.model==="本地助手" ? "离线 · 本地助手" : item.model;
+  const source = !item.model || item.model==="本地助手" ? "历史记录" : item.model;
   return `<div class="message ${agent ? "message-agent" : "message-user"}"${item.trace?.some(t=>t.id?.startsWith("ledger."))?" data-private-ledger":""}>
     <div class="message-body">
       <span class="sr-only">${agent ? h(role.name) : "我"}</span>
@@ -929,14 +932,33 @@ function chatButton(label, action, symbol, attributes = "") {
     data-action="${action}" ${attributes}>${icon(symbol)}</button>`;
 }
 
+function chatBlock() {
+  if (!ui.state.flags.assistant) return "助手已暂停";
+  if (ui.models.standalone) return "离线预览不支持对话";
+  if (globalThis.navigator?.onLine===false || ui.models.offline || ui.chatFailure==="offline") return "当前离线，暂时无法对话";
+  if (ui.models.error || ui.chatFailure==="failure") return "暂时无法连接模型";
+  if (ui.models.selected.id==="local" || ui.chatFailure==="unconfigured") return "连接模型后即可对话";
+  return "";
+}
+
+function manualChatActions() {
+  const canConnect=ui.state.flags.assistant && !ui.models.standalone;
+  const retry=canConnect && (ui.chatFailure || ui.models.offline || ui.models.error || globalThis.navigator?.onLine===false);
+  return `<div class="manual-chat-actions">
+    ${button("新建待办","new-task","add")}
+    ${supportsNotes()?button("随心记","note-new","chatNew"):""}
+    ${retry?button("重新检查","chat-recheck","retry","button button-plain"):""}
+    ${canConnect?button(ui.models.selected.id==="local"?"连接模型":"模型设置","model-open","chatModel","button button-plain"):""}
+  </div>`;
+}
+
 function assistantModelLabel() {
-  if (ui.models.offline) return "离线 · 本地助手";
-  if (ui.models.error) return "模型连接异常";
+  if (chatBlock()) return chatBlock();
   const model = ui.models.selected;
   return model.id === "local" ? "连接模型" : `${model.label} · ${model.model}`;
 }
 
-function assistantStarters() {
+function assistantStarters(blocked) {
   const choices=ui.temporary ? [
     ["today.read","看今天的安排","today"],["tasks.search","查找未完成的待办","tasks"],["goals.progress","看长期计划进度","goals"]
   ] : [
@@ -947,10 +969,10 @@ function assistantStarters() {
       <g>${Array.from({length:9},(_,i)=>`<path transform="rotate(${i*22.5-90} 24 26)" d="M24 6v4"/>`).join("")}</g>
       <path d="M13 26a11 11 0 0 1 22 0M7 32h34M18 37h12"/>
     </svg>
-    <h2>${!ui.state.flags.assistant?"助手已暂停":ui.temporary?"临时对话":"今天想做点什么？"}</h2>
-    <div class="prompt-list">${choices.map(([id,title,symbol])=>`<button type="button" class="starter-tool"
+    <h2>${h(blocked || (ui.temporary?"临时对话":"今天想做点什么？"))}</h2>
+    ${blocked?`<p>可以先手动记录，历史对话仍可查看。</p>`:`<div class="prompt-list">${choices.map(([id,title,symbol])=>`<button type="button" class="starter-tool"
       data-action="chat-tool" data-id="${id}" aria-pressed="${ui.toolId===id}">${icon(symbol)}<span>${title}</span>${icon("diagonal")}</button>`).join("")}
-    </div></div>`;
+    </div>`}</div>`;
 }
 
 function assistantView() {
@@ -961,18 +983,14 @@ function assistantView() {
   chat.excerpts?.sync(messages,thread);
   documents?.sync(messages,thread);
   const currentTool = ui.tools.find((item) => item.id === ui.toolId);
-  const enabled = ui.state.flags.assistant;
-  const {offline,selected}=ui.models;
-  const remote=!offline && selected.id!=="local" && !ui.models.error;
-  const route=offline?"离线 · 本地助手":ui.models.error?"连接异常":remote?selected.model:"连接模型";
-  const canShare=remote && (!currentTool || ["today.read","tasks.search","review.day"].includes(currentTool.id));
-  const notice = !enabled ? "助手已暂停，清单和账本仍可手动使用。" :
-    offline ? (ui.models.standalone?"独立离线预览": "当前离线，联网后自动使用 Agent") :
-    ui.models.error || (!remote ? "点「连接模型」启用 Agent" :
+  const blocked=chatBlock();
+  const route=ui.models.selected.model;
+  const canShare=!blocked && (!currentTool || ["today.read","tasks.search","review.day"].includes(currentTool.id));
+  const notice = blocked ? (ui.draft ? "草稿已保留，恢复后请手动发送。" : "") :
     canShare && ui.shareSchedule ? "本轮共享全部命中日程的标题、日期、时间和状态" :
     currentTool?.id.startsWith("ledger.") ? "Agent 调用账本工具，金额和明细留在本机" :
     ui.temporary ? "由当前模型处理，不存入历史，不引用长期记忆" :
-    currentTool ? "由 Agent 调用所选工具" : "");
+    currentTool ? "由 Agent 调用所选工具" : "";
   return `<div class="assistant-layout">
     <section class="conversation${messages.length||receipt?"":" is-empty"}" aria-label="助手">
       <header class="conversation-head">
@@ -986,7 +1004,7 @@ function assistantView() {
       </header>
       <div class="chat-stream">
         <div class="chat-log" id="chat-log" role="log" aria-label="对话内容" data-thread="${ui.temporary ? "temporary" : h(thread?.id || role.id)}" data-count="${messages.length+(receipt?1:0)}">
-          ${messages.length ? messages.map((item) => chatMessage(item, role, thread)).join("") : receipt?"":assistantStarters()}
+          ${messages.length ? messages.map((item) => chatMessage(item, role, thread)).join("") : receipt?"":assistantStarters(blocked)}
           ${receipt?`<a href="#ledger" class="doc-tile doc-bill bill-done" data-private-ledger>
             <span>${icon("check")}</span><span><strong>${h(receipt.notice)}</strong><small>${receipt.unchecked?receipt.unchecked+" 笔未选中":"所选流水"} · 查看账本</small></span>${icon("arrow")}</a>`:""}
         </div>
@@ -994,7 +1012,8 @@ function assistantView() {
         ${chat.excerpts?.float()||""}
       </div>
       <form class="chat-composer" data-form="chat">
-        <div class="composer-input">
+        <div class="composer-input${blocked?" chat-locked":""}">
+          ${blocked&&(messages.length||receipt)?`<p role="status">${h(blocked)}，可手动记录。</p>`:""}
           <div id="chat-commands" role="listbox" aria-label="本地工具" hidden></div>
           ${chat.excerpts?.tray()||""}
           ${currentTool?`<button type="button" class="composer-selection" data-action="chat-tool-clear"
@@ -1002,8 +1021,9 @@ function assistantView() {
           <label class="sr-only" for="message">和${h(role.name)}对话</label>
           <textarea id="message" name="text" rows="1" maxlength="1000" required aria-describedby="assistant-composer-note"
             aria-controls="chat-commands" aria-autocomplete="list" aria-expanded="false"
-            placeholder="${currentTool?"补充任务细节":ui.temporary?"发送临时消息":"说说你的想法，输入 / 选择工具"}" ${disabled(!enabled)}>${h(ui.draft)}</textarea>
-          <div class="composer-bar">
+            placeholder="${blocked?"":currentTool?"补充任务细节":ui.temporary?"发送临时消息":"说说你的想法，输入 / 选择工具"}" ${disabled(blocked)} ${blocked&&!ui.draft?"hidden":""}>${h(ui.draft)}</textarea>
+          ${blocked?manualChatActions():""}
+          <div class="composer-bar" ${blocked?"hidden":""}>
             ${chatButton("工具与记忆","assistant-tools","add",'aria-haspopup="dialog"')}
             ${documents?.shortcut()||""}
             <button type="button" class="chat-model" data-action="model-open"
@@ -1013,7 +1033,7 @@ function assistantView() {
             ${canShare?`<button type="button" class="chat-share" data-action="chat-share" aria-pressed="${ui.shareSchedule}"
               title="允许当前模型在本轮查询全部日程，发送后自动关闭">
               ${icon(ui.shareSchedule?"chatShare":"lock")}${ui.shareSchedule?"共享全部":"共享日程"}</button>`:""}
-            <button class="chat-button chat-submit" type="submit" aria-label="发送" title="发送" ${disabled(!enabled || !ui.draft.trim())}>${icon("chatSend")}</button>
+            <button class="chat-button chat-submit" type="submit" aria-label="发送" title="发送" ${disabled(blocked || !ui.draft.trim())}>${icon("chatSend")}</button>
           </div>
         </div>
         <div class="form-error" role="alert" hidden></div>
@@ -1082,11 +1102,11 @@ function settingsView() {
         ${switchRow("周一作为每周开始", "用于月历和晴海周历", "mondayFirst", state.settings.mondayFirst !== false)}
       </section>
       <section class="card settings-card">
-        <div class="card-heading"><h2>AI 服务</h2><span class="quiet-label">${ui.models.offline?"离线":model.id==="local"?"未连接":"Agent"}</span></div>
+        <div class="card-heading"><h2>AI 服务</h2><span class="quiet-label">${ui.models.offline || globalThis.navigator?.onLine===false?"离线":model.id==="local"?"未连接":chatBlock()?"暂停":"Agent"}</span></div>
         <div class="service-current"><span class="feature-icon tone-moss">${icon("assistant")}</span>
-          <div><strong>${model.id==="local" && canConnect?"连接模型":h(balanceMonitor?.label(model) || model.label)}</strong><p>${model.id==="local" && canConnect?"联网时使用 Agent，断网时使用本地助手":h(model.model)}</p></div></div>
+          <div><strong>${model.id==="local"?"连接模型":h(balanceMonitor?.label(model) || model.label)}</strong><p>${chatBlock()?"对话需要联网并连接模型，随时可以手动记录。":h(model.model)}</p></div></div>
         <p class="api-summary">${canConnect ? model.id === "custom" ? h(model.base) : model.id==="local" ? "选择常用服务商，或导入自定义连接。密钥在本机加密保存。" : "密钥已在本机加密保存。" :
-          android ? "请检查 Android App 的联网组件。" : "独立体验使用本地助手。可在 Android App 或桌面服务版中添加模型 API。"}</p>
+          android ? "请检查 Android App 的联网组件。" : "独立预览不支持对话，可在 Android App 或桌面服务版中添加模型 API。"}</p>
         ${error ? `<p class="form-error" role="alert">${h(error)}</p>` : ""}
         ${balanceMonitor?.panel() || ""}
         <div class="button-row">
@@ -1122,7 +1142,7 @@ function settingsView() {
 
 function releaseSheet() {
   const changes = [
-    ["assistant","Agent 接手对话","试试问「昨天的计划有什么？」或「创建早睡长期计划」。断网时自动切换到本地助手。"],
+    ["assistant","Agent 接手对话","试试问「昨天的计划有什么？」或「创建早睡长期计划」。离线时请手动记录待办和想法。"],
     ["today","按需共享日程","发送前打开「共享日程」，就能让模型分析本轮查到的全部安排。发送后自动关闭。"],
     ["ledger","从账单到入账","在助手里点文件夹，选择 Excel、CSV 或截图。手机识别明细、标出重复项，核对后再入账。"],
     ["book","在对话里打开成果","轻点文件卡片查看网页、Markdown、Word 文档和 Excel 表格。"]
@@ -1158,7 +1178,7 @@ const scenes = experience.createScenes({
 experience.attachDial?.(app, ui, scenes, experience.effects, experience.haptic);
 const { dismiss:dismissDialog, reset:cancelDismiss } = experience.attachSheet?.(dialog, ui, experience.effects, closeDialog) || {};
 const chooser = experience.createChooser?.({ ui, h, icon, plusDays, scenes, render, dialog, notify });
-const cash = experience.createLedger?.({ui,h,request,requestId,assign,icon,button,dialog,show,closeDialog,render,action,notify,sheet,form,inputField,selectField,checkField,chooser,experience,plusDays});
+const cash = experience.createLedger?.({ui,h,request,requestId,assign,icon,button,dialog,show,closeDialog,render,action,notify,sheet,form,inputField,selectField,checkField,chooser,experience,plusDays,chatBlock});
 const screenPrivacy = android && window.rixuNative ? experience.createScreenPrivacy?.({
   ui,app,dialog,host:window,root:document.documentElement
 }) : null;
@@ -1362,7 +1382,7 @@ function noteTextField(text = "", focus = false) {
 
 function noteCaptureModel() {
   const model = ui.models.selected;
-  return ui.state.flags.assistant && ui.state.settings.noteModelArchive && model.id !== "local" ? model : null;
+  return !chatBlock() && ui.state.settings.noteModelArchive ? model : null;
 }
 
 function noteCaptureDialog(model) {
@@ -1794,7 +1814,9 @@ async function dispatch(buttonNode) {
       if (today && habit.summary.paused) return notify("今天已暂停记录。");
       return show("habitDay", { habit, today, date: today ? date : buttonNode.dataset.date });
     }
-    case "ledger-ai": return show("ledgerAi");
+    case "ledger-ai":
+      if (chatBlock()) return notify(chatBlock()+"，请点击「记一笔」手动填写。");
+      return show("ledgerAi");
     case "ledger-new": return cash.start();
     case "ledger-edit": return cash.edit(find(state.ledger));
     case "role-new": return show("role");
@@ -1840,6 +1862,11 @@ async function dispatch(buttonNode) {
       closeDialog();
       return navTo("assistant");
     case "balance-refresh": return balanceMonitor?.refresh();
+    case "chat-recheck":
+      await ensureBusinessDay(true);
+      ui.chatFailure="";
+      renderWithDraftFocus();
+      return notify(chatBlock() || "可重新尝试发送，未自动重发。");
     case "model-open":
       if (["settings","assistant"].includes(currentPage())) {
         ui.shareSchedule=false;
@@ -1885,6 +1912,7 @@ async function dispatch(buttonNode) {
       return;
     }
     case "chat-tool": {
+      if (chatBlock()) return notify(chatBlock()+"，请先手动记录。");
       const tool = find(ui.tools);
       if(tool.id==="bills.prepare"){
         if(chat.slash(ui.draft))ui.draft="";
@@ -2098,6 +2126,10 @@ async function submitForm(formNode, date, submitter) {
     case "quick-chat":
     case "ledger-ai": {
       const isChat = formName === "chat";
+      if (chatBlock()) {
+        if (formName!=="ledger-ai") renderWithDraftFocus();
+        return notify(chatBlock()+"，请先手动记录。");
+      }
       const isTemporary = isChat && ui.temporary;
       const payload = { text: values.text, from: formName === "ledger-ai" ? undefined : defaultStart(), mode: formName === "ledger-ai" ? "ledger" : "",
         roleId: ui.state.settings.roleId, threadId: isTemporary ? "" : activeThread()?.id,
@@ -2105,7 +2137,7 @@ async function submitForm(formNode, date, submitter) {
       const {id, model, base} = ui.models.selected;
       payload.chatModel = {id, model, base};
       if(isChat)payload.streamReply=true;
-      if (isChat && !ui.models.offline && id!=="local" && ui.shareSchedule) payload.shareSchedule=true;
+      if (isChat && ui.shareSchedule) payload.shareSchedule=true;
       if (isChat && !payload.tool && !isTemporary) payload.references=chat.excerpts?.payload();
       if (isChat && chat.slash(payload.text)) {
         ui.busy=false;
@@ -2139,12 +2171,20 @@ async function submitForm(formNode, date, submitter) {
           await ensureBusinessDay(true);
           renderWithDraftFocus();
         }
+        if (error.chatUnavailable || error instanceof TypeError || [401,502,503,504].includes(error.status)) {
+          ui.chatFailure=error.chatUnavailable || "failure";
+          ui.shareSchedule=false;
+          finishPending?.();
+          finishPending=null;
+          renderWithDraftFocus();
+          if (formName!=="ledger-ai") return notify(error.message || chatBlock(),true);
+        }
         throw error;
       } finally {
         finishPending?.();
       }
       await applyMutationResponse(result);
-      if (result.result.model!=="本地助手") balanceMonitor?.afterReply();
+      balanceMonitor?.afterReply();
       if (isTemporary) {
         if (ui.temporary && currentPage() === "assistant") {
           ui.tempMessages.push({ who: "user", text: values.text }, {
@@ -2416,9 +2456,12 @@ window.addEventListener("pageshow", refreshVisibleWorkspace);
 window.addEventListener("focus", refreshVisibleWorkspace);
 window.addEventListener("rixu-resume", refreshVisibleWorkspace);
 for(const event of ["online","offline"]) window.addEventListener(event,async()=>{
-  if(!ui.state || ui.busy || document.hidden) return;
+  if(!ui.state) return;
+  if(event==="online") ui.chatFailure="";
+  else ui.shareSchedule=false;
+  if(ui.busy || document.hidden) return;
   await ensureBusinessDay(true).catch(()=>{});
-  if(!ui.busy && !ui.dialog && currentPage()==="assistant") renderWithDraftFocus();
+  if(!ui.busy && ["assistant","today","ledger","settings"].includes(currentPage())) renderWithDraftFocus();
 });
 
 async function boot() {

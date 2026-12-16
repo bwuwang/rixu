@@ -1,6 +1,6 @@
 {
   "name": "rixu-local",
-  "version": "1.1.0",
+  "version": "1.2.3",
   "private": true,
   "type": "module",
   "engines": {
@@ -11,7 +11,7 @@
     "prestart": "npm run build:web",
     "start": "node server.mjs",
     "preview": "node scripts/build-preview.mjs",
-    "test": "node --test"
+    "test": "node --test \"test/**/*.test.mjs\""
   },
   "devDependencies": {
     "esbuild": "0.28.2",

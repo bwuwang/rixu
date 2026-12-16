@@ -49,7 +49,8 @@ test("桌面模型真正发出工具调用，应用传回工具结果，重试�
   assert.equal(bodies[1].tool_choice,"auto");
   const tools=bodies[1].tools[0].function.parameters.properties.tool.enum;
   assert.deepEqual(tools,assistantCatalog.filter(t=>t.group!=="账本").map(t=>t.id));
-  assert.equal(assistantCatalog.length,18);
+  assert.ok(tools.includes("focus.progress"));
+  assert.equal(assistantCatalog.length,19);
   const tail=bodies[2].messages.slice(-3);
   assert.deepEqual(tail.map(t=>t.role),["assistant","tool","tool"]);
   assert.deepEqual(tail.slice(1).map(t=>t.tool_call_id),["read-1","create-1"]);

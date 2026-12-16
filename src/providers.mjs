@@ -158,7 +158,7 @@ export function createGateway(request, { noteTimeoutMs = 8000, credentials, onUs
       return active ? { id: active.provider, label: providerCatalog[active.provider].label, model: active.model,
         ...(active.balance ? { balance:active.balance } : {}),
         ...(active.provider === "custom" ? { base:active.base } : {}) } :
-        { id: "local", label: "日序本地助手", model: "规则模式" };
+        { id: "local", label: "未连接模型", model: "" };
     },
     credentialError() { return credentialError; },
     async discover(input) {

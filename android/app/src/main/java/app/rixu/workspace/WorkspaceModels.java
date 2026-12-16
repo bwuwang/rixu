@@ -238,7 +238,7 @@ final class WorkspaceModels {
         for (Provider provider : Provider.values()) {
             catalog.put(json("id", provider.id, "label", provider.label, "base", provider.base));
         }
-        JSONObject selected = active == null ? json("id", "local", "label", "日序本地助手", "model", "规则模式")
+        JSONObject selected = active == null ? json("id", "local", "label", "未连接模型", "model", "")
                 : json("id", active.provider.id, "label", active.provider.label, "model", active.model);
         if (active != null && active.provider == Provider.CUSTOM) selected.put("base", active.base);
         if (active != null && active.balance != null) selected.put("balance", active.balance);

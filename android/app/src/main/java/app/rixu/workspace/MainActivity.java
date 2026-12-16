@@ -46,11 +46,28 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     private static final int MIN_WEBVIEW_MAJOR = 108;
     private FrameLayout content;
     private NativeWorkspace surface;
+
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (surface != null && event.getActionMasked() == android.view.MotionEvent.ACTION_UP)
+            surface.lastTouch(event.getX(), event.getY());
+        return super.dispatchTouchEvent(event);
+    }
     private WebView webView;
     private LedgerFiles ledgerFiles;
     private PreviewFiles previewFiles;
     private boolean overlayOpen;
     private boolean resumed;
+    private android.net.ConnectivityManager networkMonitor;
+    private final android.net.ConnectivityManager.NetworkCallback networkChanges =
+            new android.net.ConnectivityManager.NetworkCallback() {
+                private void refreshConnection() {
+                    runOnUiThread(() -> {
+                        if (resumed) evaluate("window.rixuNetworkChanged?.()");
+                    });
+                }
+                @Override public void onAvailable(android.net.Network network) { refreshConnection(); }
+                @Override public void onLost(android.net.Network network) { refreshConnection(); }
+            };
     private boolean screenProtected = true;
     private long screenRevision;
     private boolean keyboardVisible;
@@ -179,7 +196,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
                 android.widget.Toast.makeText(this,message.optString("text"),android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
-            if ("celebrate".equals(message.optString("type"))) {surface.celebrate();return;}
+            if ("celebrate".equals(message.optString("type"))) {surface.celebrate(message);return;}
             if (json.length() > 16 * 1024 && !("model".equals(message.optString("type"))
                     && "reply".equals(message.optString("action")))) return;
             switch (message.optString("type")) {
@@ -372,11 +389,21 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
         if (webView != null) releaseAfterDraw();
         publishSystemState();
         evaluate("window.dispatchEvent(new Event('rixu-resume'))");
+        try {
+            networkMonitor = getSystemService(android.net.ConnectivityManager.class);
+            if (networkMonitor != null) networkMonitor.registerDefaultNetworkCallback(networkChanges);
+        } catch (RuntimeException unavailable) {
+            networkMonitor = null; // The user can still refresh manually.
+        }
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        if (networkMonitor != null) {
+            networkMonitor.unregisterNetworkCallback(networkChanges);
+            networkMonitor = null;
+        }
         protectWindow();
         evaluate("window.nativePause?.()");
         super.onPause();

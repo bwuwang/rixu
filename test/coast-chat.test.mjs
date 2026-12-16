@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { indexedDB } from 'fake-indexeddb';
 import { createPreviewApi } from '../src/preview.mjs';
+import { chatGateway } from './fixtures/chat-model.mjs';
 
 const saves = new Map(), frames = [];
 globalThis.localStorage = {
@@ -11,7 +12,7 @@ globalThis.localStorage = {
 };
 globalThis.window = globalThis;
 window.rixuNative = { postMessage: x => frames.push(JSON.parse(x)) };
-const api = createPreviewApi({database: () => indexedDB, storage: () => localStorage, demo: 'coast-conversation'});
+const api = createPreviewApi({database: () => indexedDB, storage: () => localStorage, demo: 'coast-conversation', modelGateway: chatGateway});
 window.rixuPreview = api;
 const ui = await import('../mobile/ui.mjs');
 const { M } = ui;
@@ -132,14 +133,8 @@ test('添加到对话严格按原文选区取值，未发送不产生新记录',
   const row = history().find(row=>row.match.includes('旧任务 A'));
   await tap(row.items[0].a);
   const before = M.s.messages.length;
-  const node = shot().body.find(n=>n.bubble).items.at(-1);
-  await tap(node.add, {_picked:'1:3',message:'解释一下'});
-  assert.equal(shot().foot[0].t,'> 任务\n解释一下');
-  assert.equal(M.s.messages.length, before);
   const item = M.s.messages.find(m=>m.text==='旧任务 A');
-  item.connectionId='demo';
-  M.models.connectionId='demo';
-  ui.draw();
+  assert.equal(item.connectionId,M.models.connectionId);
   await tap(shot().body.find(n=>n.bubble).items.at(-1).add, {_picked:'1:3'});
   assert.ok(chat().chips.find(c=>c.t==='任务' && c.edit));
   assert.equal(M.s.messages.length,before);
@@ -148,6 +143,23 @@ test('添加到对话严格按原文选区取值，未发送不产生新记录',
   assert.ok(!shot().body.find(n=>n.bubble).items.at(-1).add);
   delete item.private;
   await ui.load();
+});
+
+test('断网或未配置时保留历史和手动入口，恢复连接不会自动发送', () => {
+  const connected = M.models, count = M.s.messages.length;
+  for (const [reason, status] of [['offline',{offline:true}], ['unconfigured',{connectionId:""}]]) {
+    M.models = {...connected,...status};
+    ui.draw();
+    assert.equal(chat().blocked,reason);
+    assert.ok(shot().openHistory && chat().manualTask && chat().manualNote && chat().connect);
+    assert.ok(!chat().send && !chat().supplement);
+    assert.deepEqual(chat().tools,[]);
+    assert.deepEqual(chat().suggestions,[]);
+  }
+  M.models = connected;
+  ui.draw();
+  assert.ok(chat().send && !chat().blocked);
+  assert.equal(M.s.messages.length,count);
 });
 
 test('更多移除日历并保留九枚主题图标，开关携带布尔状态', () => {

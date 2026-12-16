@@ -348,7 +348,7 @@ export function createLedger(env) {
     const history=ledger().filter(e=>e.voided);
     if(v==="editor") return editor();
     if(v==="import-locked")return sheet("验证账本手势","仅解锁这次导入。",privacy.panel());
-    if(v==="import-agent")return panel("导入账单",`<div class="bill-progress" role="status"><i>${art("import")}</i><strong>${ui.models.offline?"离线 · 准备导入":"Agent 正在调用导入工具"}</strong><p>原文件和收支明细留在本机</p></div>${button("取消","close","","button button-soft")}`);
+    if(v==="import-agent")return panel("导入账单",`<div class="bill-progress" role="status"><i>${art("import")}</i><strong>Agent 正在调用导入工具</strong><p>原文件和收支明细留在本机</p></div>${button("取消","close","","button button-soft")}`);
     if(v==="import-retry")return panel("暂未开始导入",`<p>${h(data.message)}</p>${button("重试","cash-import-retry","retry","button button-primary")}${button("取消","close","","button button-soft")}`);
     if(v==="import-busy")return panel("识别账单",`<div class="bill-progress" role="status"><i>${art("import")}</i><strong>${intake.image?"正在本机识别图片":"正在读取表格"}</strong><p>解析收支 · 匹配分类 · 核对重复</p></div>${button("取消","close","","button button-soft")}`);
     if(v==="import-error")return panel("未导入账单",`<p>${h(data.message)}</p><button type="button" class="button button-primary" data-doc="bill">重新选择文件</button>`);
@@ -518,6 +518,7 @@ export function createLedger(env) {
     return true;
   }
   async function inspect(job){
+    if (env.chatBlock?.()) return inspectManually(job);
     const {signal}=job.controller;
     const requestId=env.requestId();
     const stop=()=>env.request("/api/assistant/turn",{requestId,stop:true}).catch(()=>{});
@@ -534,6 +535,10 @@ export function createLedger(env) {
       if(!signal.aborted && intake===job)open("import-retry",{message:error.message});
       return;
     }finally{signal.removeEventListener("abort",stop);}
+    return inspectManually(job);
+  }
+  async function inspectManually(job){
+    const {signal}=job.controller;
     try {
       open("import-busy");
       await new Promise(resolve=>setTimeout(resolve,110));
@@ -594,7 +599,7 @@ export function createLedger(env) {
       ${page+1} / ${pages} ${page+1<pages?textAction("import-page","下一页",page+1):"<span></span>"}</div>`;
     const title=batch.image?"核对图片账单":wx?"核对微信账单":batch.ali?"核对支付宝账单":"核对表格";
     const needsCategory=rows.some(r=>!r.category);
-    const canSuggest=!batch.image&&needsCategory&&ui.models?.connectionId&&ui.models.selected.id!=="local"&&
+    const canSuggest=!env.chatBlock?.()&&!batch.image&&needsCategory&&ui.models?.connectionId&&ui.models.selected.id!=="local"&&
       rows.slice(start,start+pageSize).some(r=>!r.category&&r.kind);
     return sheet(title,`${h(book().name)} · 仅在本机处理`,
       form("cash-import",`<div class="bill-check">
@@ -807,7 +812,7 @@ export function createLedger(env) {
       case "restore":await dispatch("restore",{id:value});return tabTo("list");
       case "labels-preview": {
         const selected=ui.models.selected;
-        if(!ui.models.connectionId||selected.id==="local"||!state().flags.assistant)return error("当前未连接模型，请手动标注。");
+        if(env.chatBlock?.()||!ui.models.connectionId||selected.id==="local"||!state().flags.assistant)return error("当前未连接模型，请手动标注。");
         const {items,links}=labelInputs(importBatch.rows,importBatch.page,(d,c)=>cats(d).some(x=>!x.hidden&&x.name===c));
         if(!items.length)return error("本页所选未分类流水缺少可靠的交易类型线索，请手动标注。");
         importBatch.labelRequest={items,links,connectionId:ui.models.connectionId,

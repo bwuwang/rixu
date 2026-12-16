@@ -7,6 +7,7 @@ import { createPreviewApi } from "../src/preview.mjs";
 import { createAndroidModelGateway } from "../src/android-models.mjs";
 import { createInitialState, applyAction } from "../src/domain.mjs";
 import { prepareAssistant, requestAgentReply, runAssistant } from "../src/assistant.mjs";
+import { runTool } from "./fixtures/chat-model.mjs";
 import { buildContext, parseAgentPlan, meteringKey, normalizeUsage, meterCall, estimateFee, usageTotals } from "../src/context.mjs";
 
 const day="2026-12-13";
@@ -73,7 +74,7 @@ test("长对话压缩保留目标和整轮，检查点稳定，隔离线程、�
   assert.match(before.history.at(-2).content,/复习22/);
   assert.equal(before.history.length%2,0);
   assert.deepEqual(pack(),before);
-  const local=runAssistant(state,{tool:"today.read",text:"本机保密",day});
+  const local=runTool(state,{tool:"today.read",text:"本机保密",day});
   assert.deepEqual(pack(),before);
   assert.deepEqual(buildContext(state,ctx,"other").history,[]);
   const fresh=prepareAssistant(state,{text:"新对话",day,newThread:true},true);

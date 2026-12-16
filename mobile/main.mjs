@@ -11,7 +11,21 @@ import {chooseStartupQuote,refreshStartupQuote,openingSettings} from "./startup.
 
 // All application calls are direct, in-process dispatch. Only the Android
 // gateway can initiate a model request.
-window.rixuPreview=createPreviewApi({modelGateway:createAndroidModelGateway(window.rixuNative)});
+const gateway=createAndroidModelGateway(window.rixuNative);
+window.rixuPreview=createPreviewApi({modelGateway:gateway});
+let networkTimer;
+window.rixuNetworkChanged=()=>{
+  clearTimeout(networkTimer);
+  networkTimer=setTimeout(async()=>{
+    if(!ready||paused)return;
+    const before=M.models;
+    const status=await gateway.info(true).catch(()=>null);
+    if(!status?.models||M.models!==before||paused)return;
+    M.models=status.models;
+    if((before.offline!==M.models.offline||before.connectionId!==M.models.connectionId)&&
+        ["assistant","model","more","settings"].includes(front()))draw();
+  },300);
+};
 let today=date(),ready=false,expired="",paused=false;
 let refreshing=false,lastTry="",lastTryAt=0;
 M.updateOpening=()=>{

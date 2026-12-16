@@ -10,7 +10,7 @@ import {
   AppError, applyAction, dayKey, exposeAdmin, exposeState, finishNoteArchive, pendingNote,
 } from "./src/domain.mjs";
 import {
-  assistantCatalog, labelBillOnce, checkChatModel, prepareAssistant, requestAgentReply, readAssistantResult, recordInterruptedTurn, runAssistant,
+  assistantCatalog, labelBillOnce, chatUnavailable, checkChatModel, prepareAssistant, requestAgentReply, readAssistantResult, recordInterruptedTurn, runAssistant,
 } from "./src/assistant.mjs";
 import { newAgentTurn, agentTurnStatus, checkAgentTurn } from "./src/agent-tools.mjs";
 import { createGateway, catalog } from "./src/providers.mjs";
@@ -137,33 +137,25 @@ export function createApp({ database = ":memory:", providerFetch, noteTimeoutMs,
     const snapshot = store.snapshot(day);
     const connectionId = gateway.connectionId();
     const status=modelInfo();
-    if(!status.offline) checkChatModel(input,status,connectionId);
-    const context = prepareAssistant(snapshot, input, !status.offline);
+    checkChatModel(input,status,connectionId);
+    const context = prepareAssistant(snapshot, input, true);
     const prepared = { ...input, roleId: context.role.id, threadId: context.thread?.id || "", newThread: !context.thread };
     const turn=newAgentTurn({timeoutMs:turnTimeoutMs});
     const promise = (async () => {
-      let reply = null;
-      if (context.useModel) {
-        try {
-          reply = await requestAgentReply(snapshot, context, status.selected, connectionId,
-            pack => gateway.reply(pack.text, context.role, pack.history, {...pack,signal:turn.controller.signal}),turn);
-          checkAgentTurn(turn);
-          if (reply?.connectionId !== connectionId || gateway.connectionId() !== connectionId) {
-            throw new AppError("模型连接已变更，请重新发送。", 409);
-          }
-        } catch (error) {
-          if(error.transport && !turn.meters.length && !turn.controller.signal.aborted && offline()) {
-            reply=null;
-          } else {
-            store.mutate(day, null, "", state=>recordInterruptedTurn(state,turn,day));
-            throw error;
-          }
+      let reply;
+      try {
+        reply = await requestAgentReply(snapshot, context, status.selected, connectionId,
+          pack => gateway.reply(pack.text, context.role, pack.history, {...pack,signal:turn.controller.signal}),turn);
+        checkAgentTurn(turn);
+        if (reply?.connectionId !== connectionId || gateway.connectionId() !== connectionId) {
+          throw new AppError("模型连接已变更，请重新发送。", 409);
         }
+      } catch (error) {
+        const disconnected = error.transport && !turn.controller.signal.aborted && offline();
+        if (!disconnected || turn.meters.length) store.mutate(day, null, "", state=>recordInterruptedTurn(state,turn,day));
+        throw disconnected ? chatUnavailable("offline") : error;
       }
-      if(temporary) {
-        const run=workspace=>runAssistant(workspace,prepared,reply);
-        return reply ? store.mutate(day,null,"",run) : {state:snapshot,result:run(snapshot)};
-      }
+      if(temporary) return store.mutate(day,null,"",workspace=>runAssistant(workspace,prepared,reply));
       const { state, result } = store.mutate(day, id, fingerprint, (workspace) => {
         const run = runAssistant(workspace, prepared, reply);
         return { messageId: run.messageId };
@@ -265,6 +257,7 @@ export function createApp({ database = ":memory:", providerFetch, noteTimeoutMs,
       if (!(error instanceof AppError)) console.error("Workspace request failed", error.name);
       json(res, error instanceof AppError ? error.status : 500, {
         error: error instanceof AppError ? error.message : "这次操作没有完成，请刷新状态后重试。",
+        ...(error.chatUnavailable ? {chatUnavailable:error.chatUnavailable} : {}),
       });
     }
   });

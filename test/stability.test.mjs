@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
-import { runAssistant } from "../src/assistant.mjs";
+import { chatGateway, runTool } from "./fixtures/chat-model.mjs";
 import { createInitialState, applyAction } from "../src/domain.mjs";
 import { createPreviewApi } from "../src/preview.mjs";
 
@@ -22,7 +22,7 @@ function isolatedOrigin(legacy = null) {
     setItem() { assert.fail("读取和迁移都不得改写旧存储"); },
   };
   return {
-    open() { return createPreviewApi({ database: () => db, storage: () => localStorage }); },
+    open(modelGateway) { return createPreviewApi({ database: () => db, storage: () => localStorage, modelGateway }); },
   };
 }
 
@@ -98,9 +98,10 @@ test("旧版工作区、已有普通回执和旧助手回执可以读取", async
 });
 
 test("离线跨月重试返回原操作卡，修改请求内容不复用回执", async () => {
-  const preview = isolatedOrigin().open();
+  const origin = isolatedOrigin();
+  const preview = origin.open();
   const input = { requestId: "previous-day-ledger-intent", mode: "ledger", text: "晚饭花了 45 元" };
-  const first = await preview("/api/assistant", input, day);
+  const first = await origin.open(chatGateway)("/api/assistant", input, day);
   const retry = await preview("/api/assistant", input, tomorrow);
   assert.equal(retry.state.day, tomorrow);
   assert.equal(retry.result.proposals[0].id, first.result.proposals[0].id);
@@ -120,7 +121,7 @@ test("专用记账入口拒绝把假设与未付款语句计入账本", () => {
     state.settings.autoLedger = true;
     const before = ledgerTotals(state);
     const count = state.ledger.length;
-    const result = runAssistant(state, { day, mode: "ledger", text });
+    const result = runTool(state, { day, mode: "ledger", text });
     assert.deepEqual({ count: state.ledger.length, ...ledgerTotals(state) }, { count, ...before }, text);
     assert.equal(result.proposals.length, 0, text);
     assert.match(result.reply, /实际发生|实际支付|实际收到/, text);
@@ -132,7 +133,7 @@ test("明确单笔、疑似重复、退款和简写金额各走对应路径", ()
   state.settings.autoLedger = true;
   const before = ledgerTotals(state);
   const count = state.ledger.length;
-  const enter = (text) => runAssistant(state, { day, mode: "ledger", text }).proposals[0];
+  const enter = (text) => runTool(state, { day, mode: "ledger", text }).proposals[0];
   const first = enter("晚饭花了 45 元。");
   assert.equal(first.status,"pending");
   assert.equal(state.ledger.length,count);

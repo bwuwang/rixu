@@ -8,7 +8,9 @@ import { createAndroidModelGateway } from "../src/android-models.mjs";
 
 const day = "2026-12-13";
 const provider = "custom", model = "demo/chat", base = "https://chat.example.org/v1";
-const local = {id:"local",label:"日序本地助手",model:"规则模式"};
+const local = {id:"local",label:"未连接模型",model:""};
+const disconnected = {status:503,chatUnavailable:"unconfigured"};
+const offline = {status:503,chatUnavailable:"offline"};
 const active = {id:provider,label:"自定义",model,base};
 const answer = text => "模型回复 · " + text;
 function toolDecision(tools) {
@@ -32,7 +34,7 @@ async function desktop(t, calls) {
     const response = await fetch(`http://127.0.0.1:${app.address().port}${path}?day=${day}`,
       body ? {method:"POST",body:JSON.stringify(body),headers:{"content-type":"application/json","x-rixu":"workspace"}} : {});
     const data = await response.json();
-    if (!response.ok) throw Object.assign(new Error(data.error),{status:response.status});
+    if (!response.ok) throw Object.assign(new Error(data.error),{status:response.status,chatUnavailable:data.chatUnavailable});
     return data;
   };
 }
@@ -62,10 +64,11 @@ function android(t, calls) {
 }
 
 for (const [name,setup] of [["桌面服务",desktop],["Android",android]]) {
-  test(name+"：普通、显式、附件、临时对话均由 Agent 发起，仅断网转本地，恢复后自动返回 Agent",async t=>{
+  test(name+"：只允许在线对话，断网不生成回复或操作卡，恢复联网后可手动发送",async t=>{
     const calls=[];
     const api=await setup(t,calls);
     const chat=(text,extra={})=>api("/api/assistant",{text,requestId:crypto.randomUUID(),...extra});
+    await assert.rejects(chat("你好"),disconnected);
     const ticket=await api("/api/model/test",{provider,base,key:"fixture",model});
     const connected=await api("/api/model/activate",ticket);
     assert.deepEqual(connected.models.selected,active);
@@ -101,22 +104,28 @@ for (const [name,setup] of [["桌面服务",desktop],["Android",android]]) {
     assert.doesNotMatch(JSON.stringify(calls.at(-1)),/临时消息|PRIVATE|午饭花了/);
     const online=calls.length;
     calls.offline=true;
-    const localResult=await chat("昨天的计划有什么？",{chatModel:active});
-    assert.equal(localResult.result.model,"本地助手");
-    assert.equal(localResult.result.trace[0].date,"2026-12-12");
-    assert.equal((await chat("创建早睡长期计划")).result.proposals[0].data.title,"早睡");
+    await assert.rejects(chat("昨天的计划有什么？",{chatModel:active}),offline);
+    await assert.rejects(chat("创建早睡长期计划"),offline);
+    await assert.rejects(chat("你好",{temporary:true}),offline);
+    await assert.rejects(chat("今天的安排",{tool:"today.read"}),offline);
+    const after=(await api("/api/state")).state;
+    assert.deepEqual(after.messages,previous.state.messages);
+    assert.deepEqual(after.proposals,previous.state.proposals);
+    assert.deepEqual(after.threads,previous.state.threads);
+    const manual=await api("/api/action",{type:"task.save",title:"手动记录",date:day,duration:15,requestId:crypto.randomUUID()});
+    assert.ok(manual.state.tasks.some(t=>t.title==="手动记录"));
     assert.equal(calls.length,online);
     calls.offline=false;
     assert.equal((await chat("恢复联网",{offline:true})).result.model,model);
     assert.doesNotMatch(JSON.stringify(calls.at(-1)),/昨天的计划|早睡/);
     await assert.rejects(chat("发给错误地址",{chatModel:{...active,base:base+"/other"}}),{status:409});
     await api("/api/model/disconnect",{});
-    await assert.rejects(chat("原连接已移除",{chatModel:active}),{status:409});
+    await assert.rejects(chat("原连接已移除",{chatModel:active}),disconnected);
     assert.equal(calls.length,online+1);
-    await assert.rejects(chat("怎样安排复习更高效",{chatModel:local}),{status:422});
-    await assert.rejects(chat("导入账单",{temporary:true,tool:"bills.prepare"}),{status:422});
+    await assert.rejects(chat("怎样安排复习更高效",{chatModel:local}),disconnected);
+    await assert.rejects(chat("导入账单",{temporary:true,tool:"bills.prepare"}),disconnected);
     calls.offline=true;
-    assert.equal((await chat("怎样安排复习更高效",{chatModel:local})).result.trace[0].id,"plan.recover");
+    await assert.rejects(chat("怎样安排复习更高效",{chatModel:local}),offline);
   });
 }
 
@@ -128,7 +137,7 @@ test("Android 原生通道异常时不返回规则回复，也不写入虚假聊
   const ask=()=>api("/api/assistant",{text:"建议",chatModel:active,requestId:crypto.randomUUID()},day);
   await assert.rejects(ask(),/读取模型连接/);
   fail=false;
-  await assert.rejects(ask(),/未就绪/);
+  await assert.rejects(ask(),disconnected);
   assert.deepEqual((await api("/api/state",undefined,day)).state.messages,[]);
 });
 
@@ -157,11 +166,10 @@ test("Android 请求途中失联须经系统复核，错误状态、伪造离线
   assert.deepEqual(state.proposals,[]);
   offline=false;
   code=599;
-  const lost=await ask();
-  assert.equal(lost.result.model,"本地助手");
-  assert.equal(lost.result.proposals.length,1);
-  assert.equal(lost.result.proposals[0].data.title,"早睡");
-  assert.equal(lost.models.offline,true);
+  await assert.rejects(ask(),{status:503,chatUnavailable:"offline"});
+  const lost=await api("/api/state",undefined,day);
+  assert.deepEqual(lost.state.messages,[]);
+  assert.deepEqual(lost.state.proposals,[]);
   assert.equal(calls,3);
   offline=loseNetwork=false;
   code=0;

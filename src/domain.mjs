@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { maxFocusMinutes, taskFocusMinutes } from "./focus.mjs";
+import { maxFocusMinutes, elapsedMinutes, focusTotals, focusProgress } from "./focus.mjs";
 import { meteringKey, rateFields } from "./context.mjs";
 import { makeBook, activeBook, categoryList, financeService } from "./finance.mjs";
 import { archiveNoteLocally, findNoteTopic, initialNoteTopics, noteKey, validateNoteArchive } from "./notes.mjs";
@@ -130,7 +130,7 @@ export function createInitialState(day) {
     ],
     threads: [], messages: [], memories: [], proposals: [],
     notes: [], noteTopics: initialNoteTopics(),
-    focus: null, nextId: "english",
+    focus: null, focusLog: [], nextId: "english",
     settings: { roleId: "planner", threadId: "", theme: "time", memoryEnabled: false,
       captureMode:"standard", protectedPages:[],
       noteModelArchive: false, toolAccess: { ledger: false, habits: false } },
@@ -147,6 +147,8 @@ export function find(items, id, label) {
 }
 
 export function upgradeWorkspace(state) {
+  state.focusLog ??= [];
+  if (state.focus && !state.focus.sessionId) state.focus.sessionId = "legacy-" + state.focus.taskId + "-" + state.focus.endsAt;
   state.finance ??= { books:[makeBook()], selected:"main", reminder:"" };
   state.notes ??= [];
   state.noteTopics ??= initialNoteTopics();
@@ -253,20 +255,23 @@ export function createPlan(state, input) {
   const budget = whole(input.minutes ?? 30, 5, 180, "可用分钟");
   const until = Math.min(24 * 60, from + budget);
   let capacity = Math.floor((until - from) * 0.7);
+  const totals = focusTotals(state);
   let busy = state.tasks
     .filter((task) => task.date === day && task.time && (!task.done || task.fixed))
     .map(blockFor);
   const candidates = state.tasks
-    .filter((task) => !task.done && !task.fixed && task.date <= day &&
+    .filter((task) => !task.done && !task.fixed && task.id !== state.focus?.taskId && task.date <= day &&
       (input.allowOverdue || !task.deadline || task.deadline >= day))
     .sort((a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999") ||
       Number(b.id === state.nextId) - Number(a.id === state.nextId));
   const changes = [];
   for (const task of candidates) {
     if (changes.length >= 3 || capacity < 5) break;
+    const {left} = focusProgress(task, totals);
+    if (!left) continue;
     const oldBusy = busy;
     busy = busy.filter((block) => block.id !== task.id);
-    const full = Math.min(task.duration, capacity);
+    const full = Math.min(left, capacity);
     let length = full;
     let start = firstOpenSlot(from, until, length, busy);
     if (start === null && length > 5) {
@@ -283,7 +288,7 @@ export function createPlan(state, input) {
     if (task.date !== day || task.time !== time || task.slotMinutes !== length) {
       changes.push({
         taskId: task.id, title: task.title, before: task.time, beforeMinutes:task.slotMinutes, beforeDate: task.date, time, minutes: length,
-        part: length < task.duration, overdue: Boolean(task.deadline && task.deadline < day),
+        part: length < left, remainingAfter: left - length, overdue: Boolean(task.deadline && task.deadline < day),
       });
     }
   }
@@ -330,7 +335,9 @@ function taskFields(state, input, existing) {
   const deadline = input.deadline ? dayKey(input.deadline) : "";
   const duration = whole(input.duration, 5, 240, "任务时长");
   const categoryId = input.categoryId ? find(state.categories, input.categoryId, "分类").id : "";
-  if (time && timeMinutes(time) + duration > 24 * 60) throw new AppError("这段时间跨过了午夜，请缩短时长或改到次日。");
+  const slotMinutes = existing && !input.fixed && duration === existing.duration
+    ? existing.slotMinutes || duration : duration;
+  if (time && timeMinutes(time) + slotMinutes > 24 * 60) throw new AppError("这段时间跨过了午夜，请缩短时长或改到次日。");
   if (input.fixed && !time) throw new AppError("请为固定事项设置开始时间。");
   if (deadline && date > deadline && (!existing || date !== existing.date || deadline !== existing.deadline)) {
     throw new AppError("计划日期晚于截止日期。已到期任务可从重新安排中选择补做。");
@@ -338,11 +345,11 @@ function taskFields(state, input, existing) {
   if (time) {
     const start = timeMinutes(time);
     const blocked = state.tasks.find((task) => task.id !== existing?.id && task.fixed && task.date === date &&
-      task.time && start < blockFor(task).end && start + duration > blockFor(task).start);
+      task.time && start < blockFor(task).end && start + slotMinutes > blockFor(task).start);
     if (blocked) throw new AppError(`这个时段与「${blocked.title}」重叠。`);
   }
   return {
-    title, categoryId, date, time, deadline, duration, slotMinutes: duration, fixed: input.fixed === true,
+    title, categoryId, date, time, deadline, duration, slotMinutes, fixed: input.fixed === true,
     step: clean(input.step, "第一步", 100, true), notes: clean(input.notes, "任务备注", 500, true),
   };
 }
@@ -436,6 +443,7 @@ function decideProposal(state, input) {
     if (!Array.isArray(selected) || !selected.length || new Set(selected).size!==selected.length ||
         selected.some(id=>!data.changes.some(c=>c.taskId===id))) throw new AppError("请勾选本次要应用的任务。");
     const chosen=data.changes.filter(c=>selected.includes(c.taskId));
+    if (chosen.some(c => c.taskId === state.focus?.taskId)) throw new AppError("有任务正在专注，请重新安排。", 409);
     // Deselecting one move can leave its old slot occupied. Check before mutating any task.
     const busy=state.tasks.filter(t=>t.date===data.day && t.time && (!t.done||t.fixed) && !selected.includes(t.id)).map(blockFor);
     for (const change of chosen) {
@@ -468,7 +476,10 @@ function decideProposal(state, input) {
     const command = proposal.type === "focus"
       ? { type: "focus.start", id: task.id, minutes: data.minutes }
       : { type: "task.toggle", id: task.id, done: data.done };
-    applyAction(state, command);
+    if (proposal.type === "focus" && state.focus) throw new AppError("先处理当前专注，再确认新的一轮。", 409);
+    if (proposal.type === "task-status" && data.done && state.focus?.taskId === task.id)
+      throw new AppError("请先在今日页确认本轮投入或结束计时。",409);
+    applyAction(state, command, { focusProposalId: proposal.id });
   }
   if (proposal.type === "goal") {
     const goal=saveGoal(state,{...data,...input.fields},null);
@@ -583,7 +594,7 @@ export function finishNoteArchive(state, input, modelResult = null) {
   return { updated: true };
 }
 
-export function applyAction(state, input, { day, noteConnectionId = "" } = {}) {
+export function applyAction(state, input, { day, noteConnectionId = "", focusProposalId = "" } = {}) {
   if (input.type?.startsWith("ledger.")) {
     return accounts.apply(state, input, dayKey(day ?? input.day));
   }
@@ -629,6 +640,7 @@ export function applyAction(state, input, { day, noteConnectionId = "" } = {}) {
       const found = input.id ? find(state.tasks, input.id, "任务") : null;
       if (found && input.version !== found.version) throw new AppError("任务已变动，请重新打开。", 409);
       const fields = taskFields(state, input, found);
+      if (found && found.id === state.focus?.taskId && fields.fixed) throw new AppError("请先结束专注，再改为固定事项。", 409);
       if (found) Object.assign(found, fields, { version: found.version + 1 });
       else state.tasks.push({ ...fields, id: randomUUID(), done: false, version: 1 });
       return { notice: "任务已保存。" };
@@ -649,32 +661,70 @@ export function applyAction(state, input, { day, noteConnectionId = "" } = {}) {
     case "focus.start": {
       const task = find(state.tasks, input.id, "任务");
       if (task.done) throw new AppError("这项任务已完成。");
+      if (task.fixed) throw new AppError("固定事项不能开始专注。");
       const now = Date.now();
-      if (state.focus && (state.focus.paused || state.focus.endsAt > now)) {
+      if (state.focus) {
+        if (!state.focus.paused && state.focus.endsAt <= now) throw new AppError("上一轮还没确认，请先记录或放弃。",409);
         if (state.focus.taskId === task.id) return {};
         throw new AppError("先结束当前专注，再开始另一项。", 409);
       }
-      const minutes = whole(input.minutes ?? taskFocusMinutes(task), 1, maxFocusMinutes, "专注分钟");
+      const {next} = focusProgress(task, focusTotals(state));
+      if (!next && input.minutes == null) throw new AppError("预计时间已用完。请确认完成，或手动选择追加时长。");
+      const minutes = whole(input.minutes ?? next, 1, maxFocusMinutes, "专注分钟");
       const durationMs = minutes * 60_000;
-      state.focus = { taskId: task.id, durationMs, endsAt: now + durationMs, paused: false, remaining: 0 };
+      state.focus = { sessionId: randomUUID(), taskId: task.id, durationMs, endsAt: now + durationMs,
+        paused: false, remaining: 0, proposalId: focusProposalId };
       state.metrics.focuses += 1;
       return {};
+    }
+    case "focus.record": {
+      const f = state.focus;
+      if (!f || !input.sessionId || f.sessionId !== input.sessionId) throw new AppError("本轮已处理或计时已变化。",409);
+      const task = find(state.tasks, f.taskId, "任务");
+      const now = Date.now();
+      const elapsed = elapsedMinutes(f,now);
+      if (!elapsed) throw new AppError("专注满 1 分钟后可以记录。");
+      const minutes = whole(input.minutes, 1, elapsed, "确认投入分钟");
+      // Attribute a completed round to its finish time, even when confirmed the next day.
+      const endedAt = f.paused ? (f.pausedAt || now) : Math.min(now, f.endsAt);
+      const entry = {id:f.sessionId, taskId:task.id, minutes, endedAt, day:dayKey(new Date(endedAt)),
+        source:f.proposalId?"agent":"manual", proposalId:f.proposalId||""};
+      const log = state.focusLog ??= [];
+      if (log.some(item=>item.id===entry.id)) throw new AppError("本轮已经记录。",409);
+      log.push(entry);
+      state.focus = null;
+      task.version++;
+      audit(state, "确认专注 "+minutes+" 分钟", "focus");
+      return {recordId:entry.id,notice:"已记录 "+minutes+" 分钟，任务仍为待做。"};
+    }
+    case "focus.undo": {
+      const entry = find(state.focusLog || [], input.id, "专注记录");
+      if (entry.undone) return {notice:"这次记录已撤销。"};
+      const task = find(state.tasks, entry.taskId, "任务");
+      entry.undone = true;
+      task.version++;
+      audit(state, "撤销专注记录 "+entry.minutes+" 分钟", "focus");
+      return {notice:"已撤销本次投入，任务状态不变。"};
     }
     case "focus.pause":
     case "focus.resume": {
       const focus = state.focus;
       if (!focus) return {};
+      if (input.sessionId && input.sessionId !== focus.sessionId) throw new AppError("当前专注已切换。",409);
       const now = Date.now();
       if (input.type === "focus.pause" && !focus.paused && focus.endsAt > now) {
         focus.remaining = focus.endsAt - now;
+        focus.pausedAt = now;
         focus.paused = true;
       } else if (input.type === "focus.resume" && focus.paused) {
         focus.endsAt = now + focus.remaining;
+        delete focus.pausedAt;
         focus.paused = false;
       }
       return {};
     }
     case "focus.stop":
+      if (input.sessionId && state.focus?.sessionId !== input.sessionId) throw new AppError("当前专注已切换。",409);
       state.focus = null;
       return { notice: "专注已结束。" };
     case "category.add": {

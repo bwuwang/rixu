@@ -8,6 +8,7 @@ import {IDBFactory} from "fake-indexeddb";
 import {turnRecovery} from "../src/agent-recovery.mjs";
 import {createPreviewApi} from "../src/preview.mjs";
 import {createApp} from "../server.mjs";
+import {chatGateway} from "./fixtures/chat-model.mjs";
 
 const day="2026-12-13",uuid=()=>crypto.randomUUID();
 function memoryStorage(){
@@ -45,7 +46,7 @@ test("桌面重启后按请求 ID 核对已保存回复，临时对话和普通�
  const close=async()=>{if(app?.listening){app.closeAllConnections();await new Promise(ok=>app.close(ok));}};
  t.after(async()=>{await close();await rm(folder,{recursive:true,force:true});});
  const boot=async()=>{
-   app=createApp({database,offline:()=>true,providerFetch:()=>{throw Error("unexpected outbound request");}});
+   app=createApp({database,offline:()=>false,providerFetch:async()=>Response.json({choices:[{message:{content:"模拟回复"}}]})});
    app.listen(0,"127.0.0.1");await once(app,"listening");
  };
  const post=async(route,data)=>{
@@ -55,6 +56,7 @@ test("桌面重启后按请求 ID 核对已保存回复，临时对话和普通�
  };
  const id=uuid(),temp=uuid(),action=uuid();
  await boot();
+ await post("model/activate",await post("model/test",{provider:"openai",model:"gpt-4o",key:"mock-key"}));
  await post("assistant",{requestId:id,text:"你好"});
  await post("assistant",{requestId:temp,text:"你好",temporary:true});
  await post("action",{requestId:action,type:"task.save",title:"合成操作",date:day,duration:15});
@@ -67,7 +69,7 @@ test("桌面重启后按请求 ID 核对已保存回复，临时对话和普通�
 
 test("Android 模拟重开后通过 IndexedDB 回执核对，不展示或传回正文",async()=>{
  const backend=new IDBFactory(),storage=memoryStorage(),opts={database:()=>backend,storage:()=>storage,demo:"recover-fixtures"};
- const a=createPreviewApi(opts),id=uuid(),temp=uuid(),action=uuid();
+ const a=createPreviewApi({...opts,modelGateway:chatGateway}),id=uuid(),temp=uuid(),action=uuid();
  await a("/api/assistant",{requestId:id,text:"不应由回执 API 返回的正文"},day);
  await a("/api/assistant",{requestId:temp,text:"临时不入历史",temporary:true},day);
  await a("/api/action",{requestId:action,type:"task.save",title:"合成任务",date:day,duration:15},day);

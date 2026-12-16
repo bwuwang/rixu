@@ -5,6 +5,7 @@ import {dueAt,dueTasks,alarmKey} from "../src/overdue.mjs";
 import {createInitialState,applyAction} from "../src/domain.mjs";
 import {prepareAssistant,runAssistant,requestAgentReply} from "../src/assistant.mjs";
 import {parseAgentPlan} from "../src/context.mjs";
+import { runTool } from "./fixtures/chat-model.mjs";
 
 const day="2026-12-13";
 const model={id:"openai",model:"gpt-4.1",connectionId:"test"};
@@ -53,7 +54,7 @@ test("超时提醒按排定分钟数计算，尊重暂停、稍后、改期和�
   t.time="";assert.equal(dueAt(t),new Date("2026-12-14T00:00:00").getTime());
   t.done=true;assert.equal(dueAt(t),null);
 });
-test("离线设备查询直接读时钟，在线先调用模型，答复取自设备",async()=>{
+test("离线禁止设备查询对话，在线先调用模型，答复取自设备",async()=>{
   const state=createInitialState(day);
   for(const text of ["几点了","现在几点了？","今天星期几","当前时间","我手机现在的电量是多少","当前网络状态如何"]){
     const input={day,text,device:{battery:76,network:"Wi-Fi",charging:true}};
@@ -65,10 +66,10 @@ test("离线设备查询直接读时钟，在线先调用模型，答复取自�
       return {text:JSON.stringify({rixu:[context.requiredTool]}),model:model.model,connectionId:"test"};
     });
     assert.equal(calls,1);
-    for(const res of [runAssistant(state,input,info),runAssistant(state,input)]){
-      assert.equal(res.trace[0].id,"device.status");
-      assert.match(res.reply,/电量/.test(text)?/76%.*充电/:/网络/.test(text)?/Wi-Fi/:/\d\d:\d\d:\d\d/);
-    }
+    assert.throws(()=>runAssistant(state,input),{status:503});
+    const res=runAssistant(state,input,info);
+    assert.equal(res.trace[0].id,"device.status");
+    assert.match(res.reply,/电量/.test(text)?/76%.*充电/:/网络/.test(text)?/Wi-Fi/:/\d\d:\d\d:\d\d/);
   }
   assert.equal(parseAgentPlan('{"rixu":[{"tool":"device.status","text":"几点了"}]}')?.length,1);
   assert.notEqual(prepareAssistant(state,{text:"昨天的计划几点开始",day},true).requiredTool?.tool,"device.status");
@@ -89,7 +90,7 @@ test("资料只在引用当轮出现，后续上下文不携带文件和私密�
 });
 test("早睡计划修改标题后确认仍保留三个里程碑",()=>{
   const s=createInitialState(day);
-  const result=runAssistant(s,{text:"创建早睡长期计划",day});
+  const result=runTool(s,{text:"创建早睡长期计划",day});
   const [p]=result.proposals;
   applyAction(s,{type:"proposal.decide",id:p.id,fields:{title:"早睡计划"}});
   assert.equal(s.goals[0].milestones.length,3);

@@ -119,37 +119,26 @@ final class NativeWorkspace {
         coastHost.submit(o, seq, motion, dark, haptic);
     }
 
-    void celebrate() {
+    private CoastConfetti confetti;
+    private long touchTime;
+    private float touchX, touchY;
+
+    void lastTouch(float x, float y) {
+        touchTime = android.os.SystemClock.uptimeMillis();
+        touchX = x;
+        touchY = y;
+    }
+
+    void celebrate(JSONObject message) {
         if (!motion) return;
         app.rixu.workspace.ui.effects.CoastSoundEngine.INSTANCE.playCompleteChime(activity, haptic);
-        View sparks = new View(activity) {
-            final long start = System.currentTimeMillis();
-            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-            @Override
-            protected void onDraw(Canvas c) {
-                float t = (System.currentTimeMillis() - start) / 1000f;
-                if (t > 1.42f) {
-                    post(() -> root.removeView(this));
-                    return;
-                }
-                final int[] colors = {0xFF0A68DA, 0xFF38BDF8, 0xFFFB7185, 0xFF34D399, 0xFFFBBF24};
-                for (int i = 0; i < 88; i++) {
-                    float speed = (i * 79 % 41) / 50f + 0.56f;
-                    float x = (i % 2 == 0 ? t : 1 - t) * getWidth() * 0.65f + getWidth() * (i % 2 == 0 ? 0 : 0.35f) + (float) Math.sin(i * 79) * dp(156) * t;
-                    float y = getHeight() * (0.8f - speed * t + 0.65f * t * t);
-                    p.setColor(colors[i % colors.length]);
-                    p.setAlpha(Math.min(255, (int) ((1.42f - t) * 530)));
-                    c.save();
-                    c.translate(x, y);
-                    c.rotate(i * 25 + t * (410 + i));
-                    c.drawRoundRect(-dp(2), -dp(4), dp(2), dp(4), dp(1), dp(1), p);
-                    c.restore();
-                }
-                postInvalidateOnAnimation();
-            }
-        };
-        root.addView(sparks, -1, -1);
+        if (confetti == null) {
+            confetti = new CoastConfetti(activity);
+            root.addView(confetti, -1, -1);
+        }
+        boolean recent = android.os.SystemClock.uptimeMillis() - touchTime < 1500;
+        confetti.burst(message, root.getWidth(), root.getHeight(),
+                recent ? touchX : root.getWidth() * .5f, recent ? touchY : root.getHeight() * .5f);
     }
 
     void close() {

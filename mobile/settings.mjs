@@ -11,12 +11,15 @@ function options(){
     card(txt("日常","brand"),M.alertOption(),M.notificationAccess(),toggle("haptics","触感反馈",null,true),toggle("confetti","完成礼花",null,true),
       toggle("reduceMotion","减少动态效果"),toggle("mondayFirst","周一作为第一天",null,true),
       pair("明暗",({light:"明亮",dark:"深色",time:"随时间"})[s.theme],()=>pick("明暗",[["time","随时间"],["light","明亮"],["dark","深色"]],theme=>settings({theme}),s.theme))),
-    card(txt("助手与隐私","brand"),open("模型连接","model",M.models.selected.model),open("角色与记忆","roles"),
+    card(txt("助手与隐私","brand"),open("模型连接","model",modelLabel()),open("角色与记忆","roles"),
       access("ledger","账本工具"),access("habits","习惯工具"),toggle("noteModelArchive","随心记智能归档","允许当前模型阅读新建的随心记"),
       toggle("hideBalances","隐藏账本金额"),open("截屏保护","privacy"),
       pair("启用助手",null,()=>act("admin.flags",{assistant:!M.s.flags.assistant}),M.s.flags.assistant?"已开":"已关")),
-    open("本机活动","admin"),txt("日序   1.2.1","quiet")
+    open("本机活动","admin"),txt("日序   1.2.3","quiet")
   ]);
+}
+function modelLabel(){
+  return M.models.offline?"当前离线":M.models.selected.model||"未连接模型";
 }
 function connection(d){
   const {selected,catalog=[],connectionId,offline}=M.models;
@@ -44,7 +47,7 @@ function connection(d){
     })();
   };
   return page("模型连接",[
-    txt(offline?"设备离线，仅使用本机工具":connectionId?selected.label+"   ·   "+selected.model:"尚未连接，联网时请先设置模型","brand"),
+    txt(offline?"当前离线，联网后可使用对话":connectionId?selected.label+"   ·   "+selected.model:"连接模型后即可与教练对话","brand"),
     pair("服务商",provider.label,()=>pick("选择服务商",catalog.map(p=>[p.id,p.label]),id=>{if(id!==provider.id){d.provider=id;d.fields={};d.tick=uid();}},provider.id)),
     provider.id==="custom"&&field("base","HTTPS 接口地址",draft.base??(same?selected.base:"")),
     provider.id==="custom"&&btn("从常用地址选择",()=>pick("服务地址",servicePresets.filter(p=>p.id==="custom").map(p=>[p.base,p.label]),base=>{d.fields={base};d.tick=uid();})),
@@ -76,7 +79,7 @@ register({
     card(menu("files",open("资料空间","files",M.files.size+" 份资料")),menu("notes",open("随心记","notes")),
       menu("ledger",pair("账本","收支、资产与预算",()=>M.enterBook()))),
     card(menu("goals",open("长期计划","goals")),menu("habits",open("习惯改善","habits"))),
-    card(menu("history",pair("会话历史",null,()=>go("history",{drawer:true}))),menu("model",open("模型连接","model",M.models.selected.model)),
+    card(menu("history",pair("会话历史",null,()=>go("history",{drawer:true}))),menu("model",open("模型连接","model",modelLabel())),
       menu("roles",open("角色与记忆","roles")),menu("settings",open("设置","settings")))
   ]),
   settings:options,model:connection,roles,
@@ -120,6 +123,7 @@ register({
   admin(d){
     if(!d.started){d.started=true;void request("admin").then(x=>{d.admin=x.admin;if(front()==="admin")draw();}).catch(e=>toast(e.message));}
     return page("本机活动",[txt("专注 "+M.s.metrics.focuses+" 次    ·    助手 "+M.s.metrics.runs+" 次","brand"),
+      pair("专注记录","查看已确认的投入，或撤销单次记录",()=>go("focusHistory")),
       ...(d.admin?.events||[]).slice(0,80).map(e=>txt(e.label))],[],{secure:true});
   }
 });

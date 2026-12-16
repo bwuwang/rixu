@@ -118,7 +118,7 @@ export function createChat({ui,icon,h,toolIcons,request,notify,activeThread}) {
     section.classList.remove("is-empty");
     const temp=document.createElement("div");
     const remote=!ui.models.offline && payload.chatModel?.id!=="local";
-    const label=ui.models.offline ? "离线 · 正在本机处理" : remote ? "Agent 正在处理" : "正在检查模型连接";
+    const label="Agent 正在处理";
     temp.className="chat-pending";
     temp.innerHTML=`<div class="message message-user">${excerpts.sent(payload.references)}${payload.text?`<div class="bubble">${h(payload.text)}</div>`:""}</div>
       <div class="working"><i></i><span>${label}</span><time></time></div>`;

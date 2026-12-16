@@ -1,7 +1,7 @@
 // rixu-native-visual-preview: 2026-12-13
 import {choice,taskCategories} from "./ui.mjs";
-import {M,uid,txt,btn,row,stack,card,pair,field,line,page,register,go,home,draw,back,act,date,clock,plus,pad,head,toast,idOf,pick,on,post,front,confirm} from "./ui.mjs";
-import {taskFocusMinutes} from "../src/focus.mjs";
+import {M,uid,txt,btn,row,stack,card,pair,field,line,page,register,go,replace,home,draw,back,act,date,clock,plus,pad,head,toast,idOf,pick,on,post,front,confirm} from "./ui.mjs";
+import {taskFocusMinutes,focusTotals,focusProgress,elapsedMinutes} from "../src/focus.mjs";
 import {dueTasks,alarmKey} from "../src/overdue.mjs";
 let lastAlarm=-1,filter="",mode=0,showing=0;
 const store="rixu-due-v1";
@@ -34,9 +34,18 @@ const nextSlot=(delta=0)=>{
 const showDay=d=>{M.day=d;draw();};
 const schedule=t=>[t.date,t.time||"全天",taskFocusMinutes(t)+" 分钟"].join("  ");
 const taskBy=id=>idOf(M.s.tasks,id);
-async function toggle(t){await act("task.toggle",{id:t.id,done:!t.done},true);}
+let totalsFor,totals;
+function progress(t){
+  if(totalsFor!==M.s){totalsFor=M.s;totals=focusTotals(M.s);}
+  return focusProgress(t,totals);
+}
+async function toggle(t){
+  if(M.s.focus?.taskId===t.id)return reviewFocus(M.s.focus);
+  await act("task.toggle",{id:t.id,done:!t.done},true);
+}
 function start(t,minutes){
-  return act("focus.start",{id:t.id,...(minutes!=null?{minutes:Number(minutes)}:{})},true).then(()=>{home("today");});
+  if(minutes==null&&!progress(t).next)return go("timer",{t});
+  return act("focus.start",{id:t.id,...(minutes!=null?{minutes:Number(minutes)}:{})},true).then(()=>{M.day=date();home("today");});
 }
 function item(t,options={}){
   const current=M.s.focus?.taskId===t.id;
@@ -48,9 +57,9 @@ function item(t,options={}){
     {w:48,height:48,icon:t.done?"check":"circle",active:t.done,label:(t.done?"撤销完成 ":"标记完成 ")+t.title});
   if(!Object.keys(options).length)return row(check,
     {...stack(txt(t.title,t.done?"muted":current?"brand":"",{size:16}),
-      txt([time,taskFocusMinutes(t)+" 分钟",t.fixed?"固定":category].filter(Boolean).join("  ·  "),"small")),
+      txt([time,progress(t).invested?"已投入 "+progress(t).invested+" 分钟":taskFocusMinutes(t)+" 分钟",t.fixed?"固定":category].filter(Boolean).join("  ·  "),"small")),
       a:on(open),label:"编辑 "+t.title},
-    startable&&btn("▷",()=>start(t),"soft",{w:48,height:48,size:21,label:"专注 "+taskFocusMinutes(t)+" 分钟"}),
+    startable&&btn("▷",()=>start(t),"soft",{w:48,height:48,size:21,label:progress(t).next?"专注 "+progress(t).next+" 分钟":"追加专注"}),
     current&&txt("专注中","brand",{size:12,w:-1,running:true}));
   const {timeline,first,last,paper,strong,select}=options;
   const lead=timeline?txt(time,"quiet",{w:46,size:11,center:true}):null;
@@ -70,8 +79,62 @@ function focusCard(){
     row(txt(t.title,"heading",{lines:3}),{k:"clock",...f,w:minutes>=100?112:101,h:46}),
     t.step&&t.title.trim()!==t.step.trim()&&txt(t.step,"quiet"),
     {k:"bar",h:4,...f},
-    row(finished?btn("再来一轮",()=>start(t),"primary"):btn(f.paused?"继续":"暂停",()=>act(f.paused?"focus.resume":"focus.pause"),"primary"),
-      btn("完成",()=>toggle(t),"soft"),btn("结束",()=>act("focus.stop"),"quiet")));
+    finished&&txt("计时结束了。确认实际投入后，再决定任务是否完成。","quiet"),
+    row(!finished&&btn(f.paused?"继续":"暂停",()=>act(f.paused?"focus.resume":"focus.pause",{sessionId:f.sessionId}),"primary"),
+      btn(finished?"确认本轮投入":"结束本轮",()=>reviewFocus(f),finished?"primary":"soft")));
+}
+async function reviewFocus(f){
+  if(!f.paused&&f.endsAt>Date.now())await act("focus.pause",{sessionId:f.sessionId},true);
+  go("focusReview",{id:f.sessionId});
+}
+function focusReview({id}){
+  const f=M.s.focus;
+  if(!f||f.sessionId!==id)return page("本轮投入",[txt("这一轮已经处理。")]);
+  const task=taskBy(f.taskId),elapsed=elapsedMinutes(f),p=progress(task);
+  const discard=()=>confirm("不记录这轮投入？","停止计时。之前的记录和任务状态保持不变。",async()=>{
+    await act("focus.stop",{sessionId:id},true);home("today");
+  });
+  return page("本轮投入",[
+    card(txt(task.title,"heading"),txt("原估时 "+p.estimate+" 分钟   ·   此前已投入 "+p.invested+" 分钟","quiet"),
+      txt(elapsed?"本轮已计时 "+elapsed+" 分钟":"未满 1 分钟，可以继续计时。","brand")),
+    elapsed>0&&field("minutes","实际投入分钟数",elapsed,"number"),
+    elapsed>0&&txt("按整分钟记录，可调低。是否做完由你决定。","quiet"),
+    f.paused&&btn("继续计时",async()=>{await act("focus.resume",{sessionId:id},true);home("today");},"soft")
+  ],[row(btn("不记录",discard,"quiet"),elapsed>0&&btn("确认投入",async v=>{
+    const r=await act("focus.record",{sessionId:id,minutes:Number(v.minutes)},true);
+    replace("focusReceipt",{id:r.recordId});
+  },"primary",{grow:2}))]);
+}
+function undoEntry(entry){
+  return confirm("撤销这次投入？","只减去本次的 "+entry.minutes+" 分钟，保留任务和后续修改。",async()=>{
+    await act("focus.undo",{id:entry.id});
+    if(front()==="focusReceipt")home("today");
+  });
+}
+function focusReceipt({id}){
+  const entry=idOf(M.s.focusLog,id);
+  if(!entry||entry.undone)return page("专注记录",[txt("这条记录已撤销。")]);
+  const task=taskBy(entry.taskId),p=progress(task);
+  const rounds=M.s.focusLog.filter(r=>r.taskId===task.id&&!r.undone).length;
+  return page("专注记录",[
+    card(txt((rounds>1?"第 "+rounds+" 轮":"第一轮")+"  ·  投入 "+entry.minutes+" 分钟","brand"),txt(task.title,"heading"),
+      txt("累计投入 "+p.invested+" 分钟   ·   原估时 "+p.estimate+" 分钟","quiet"),
+      txt(task.done?"任务已完成":p.left?"按原估时还需 "+p.left+" 分钟。可以先休息，回来接着做。":"已经达到预计时长。这件事做完了吗？")),
+    !task.done&&btn("我已做完这项任务",async()=>{await toggle(task);home("today");},"soft"),
+    btn("撤销这次记录",()=>undoEntry(entry),"quiet")
+  ],[row(btn("回到今日",()=>home("today"),"quiet"),
+    !task.done&&!task.fixed&&!M.s.focus&&btn(p.next?"再做 "+p.next+" 分钟":"追加时间",()=>start(task),"primary",{grow:2}))]);
+}
+function focusHistory(d){
+  const entries=(M.s.focusLog||[]).filter(r=>!r.undone&&(!d.taskId||r.taskId===d.taskId)).reverse();
+  const limit=d.limit||24;
+  return page("专注记录",[
+    !entries.length&&txt("还没有确认过的投入记录。","quiet"),
+    ...entries.slice(0,limit).map(r=>card(txt(taskBy(r.taskId)?.title||"原任务","heading"),
+      txt(r.day+"  "+clock(new Date(r.endedAt))+"  ·  "+(r.source==="agent"?"教练提议":"自主开始"),"small"),
+      row(txt(r.minutes+" 分钟","brand"),btn("撤销",()=>undoEntry(r),"quiet",{w:74})))),
+    entries.length>limit&&btn("更多记录",()=>{d.limit=limit+24;})
+  ]);
 }
 function overdue(){
   const tasks=M.due||[];
@@ -92,16 +155,17 @@ function agenda(){
   const s=M.s,d=M.day||date(),when=new Date(d+"T12:00:00"),day=when.getDay();
   const rows=s.tasks.filter(t=>t.date===d&&(!filter||filter===t.categoryId)).sort((a,b)=>(a.time||"99").localeCompare(b.time||"99"));
   const open=rows.filter(t=>!t.done),done=rows.length-open.length;
-  const minutes=open.reduce((n,t)=>n+taskFocusMinutes(t),0);
+  const minutes=open.reduce((n,t)=>n+progress(t).next,0);
   const monday=s.settings.mondayFirst!==false,w0=plus(d,-(monday?(day+6)%7:day));
   const scene=localStorage.getItem("rixu-scene")||"coast",paper=scene==="paper",pulse=scene==="pulse",coast=scene==="coast";
   const total=rows.length, ratio=total?done/total:0;
-  const state=total?("已完成 "+done+" / "+total+(minutes?"  ·  还需 "+labelDuration(minutes):"  ·  清单已完成")):
+  const state=total?("已完成 "+done+" / "+total+(minutes?"  ·  本轮预计 "+labelDuration(minutes):open.length?"  ·  还有任务待确认":"  ·  清单已完成")):
     filter?"当前分类没有待办":d===date()?"今天还没有待办":"这一天没有待办";
   const pickDate=()=>go("calendar",{day:d});
   // Compose renders coastUi directly. Avoid generating and sending a second generic agenda.
   if(coast){
     const today=date(), pendingDays=new Set(s.tasks.filter(t=>!t.done).map(t=>t.date));
+    const lead=d===today&&!s.focus&&open.find(t=>!t.fixed&&progress(t).next>0);
     const coastUi={
       day:d,weekday:"星期"+"日一二三四五六"[day],headline:(when.getMonth()+1)+"月"+when.getDate()+"日",
       caption:state,ratio,title:d===today?"今日清单":"当日清单",
@@ -118,11 +182,15 @@ function agenda(){
       tasks:rows.slice(0,60).map(t=>({
         id:t.id,title:t.title,time:t.time||"待安排",done:t.done,fixed:t.fixed,
         strong:!t.done&&t.id===open[0]?.id,duration:taskFocusMinutes(t),
+        ...progress(t),
+        shortAction:t===lead&&progress(t).next>10?on(()=>start(t,10)):"",
+        historyAction:progress(t).invested?on(()=>go("focusHistory",{taskId:t.id})):"",
         category:idOf(s.categories,t.categoryId)?.name||"",
         checkAction:on(()=>toggle(t)),editAction:on(()=>go("task",{t})),
         startAction:!t.done&&!t.fixed&&!s.focus&&t.date<=today?on(()=>start(t)):""
       })),
-      extras:[focusCard(),overdue(),M.notificationAccess(),
+      activeFocus:focusCard(),
+      extras:[overdue(),M.notificationAccess(),
         planLinks()].filter(Boolean)
     };
     return {top:[],body:[],foot:[],sea:true,coastUi,key:"today:"+d};
@@ -156,7 +224,7 @@ function agenda(){
     line(),row(btn("✎  随心记",()=>go("note"),"link",{height:48}),btn("全部清单  ›",()=>home("tasks"),"link",{height:48}))),style:paper?"paperhero":"",gap:5};
   const pickPulse=(n)=>{pulseTask=next.id;pulseMinutes=n;};
   const f=s.focus,focused=taskBy(f?.taskId);
-  const duration=pulseTask===next?.id&&pulseMinutes?pulseMinutes:next?Math.max(1,Math.min(60,taskFocusMinutes(next))):25;
+  const duration=pulseTask===next?.id&&pulseMinutes?pulseMinutes:next?Math.min(60,progress(next).next||10):25;
   const pulseHero=pulse&&f&&focused?{...card(
     {k:"dial",...f,h:214,minutes:Math.max(1,Math.round(f.durationMs/60000)),label:"当前专注倒计时"},
     focusCard()),style:"pulseHero",gap:4}:
@@ -204,18 +272,19 @@ function taskEditor(d){
     row(txt("日期","quiet"),txt("开始时间","quiet")),
     row(picker("date","date",chosenDate,"日期 · "+chosenDate),picker("time","time",chosenTime,chosenTime?"时间 · "+chosenTime:"选择时间"),chosenTime&&btn("×",()=>choose("time",""),"quiet",{w:42,height:48,label:"清除开始时间"})),
     row(...[["今天",date()],["明天",plus(date(),1)],["后天",plus(date(),2)]].map(([t,k])=>btn(t,()=>{d.fields.date=k;d.tick=uid();},"soft"))),
-    txt("时长（分钟）","quiet"),field("duration","5 至 240 分钟",v.duration??(t.id?taskFocusMinutes(t):15),"number"),
+    txt("预计总时长（分钟）","quiet"),field("duration","5 至 240 分钟",v.duration??t.duration??15,"number"),
     row(...[15,25,45,60].map(n=>btn(n+" 分",()=>{d.fields.duration=n;d.tick=uid();},"soft"))),
     choice("分类",idOf(M.s.categories,d.category)?.name||"未分类",()=>pick("分类",taskCategories("未分类"),id=>{d.category=id;},d.category,"category")),
     pair("固定时段","重新安排时保留",()=>{d.fixed=!d.fixed;},d.fixed?"已开":"已关"),
     row(picker("deadline","date",chosenDue,chosenDue?"截止 · "+chosenDue:"设置截止日（选填）"),chosenDue&&btn("×",()=>choose("deadline",""),"quiet",{w:48,height:48,label:"移除截止日期"})),field("notes","备注",v.notes??t.notes,"multiline"),
-    t.id&&!t.done&&btn("自定专注时长",()=>go("timer",{t}),"soft")
+    t.id&&progress(t).invested>0&&pair("专注记录","已投入 "+progress(t).invested+" 分钟",()=>go("focusHistory",{taskId:t.id})),
+    t.id&&!t.done&&!t.fixed&&!M.s.focus&&btn("自定专注时长",()=>go("timer",{t}),"soft")
   ],[btn("保存",async values=>{
     await act("task.save",{...t,...values,date:chosenDate,time:chosenTime,deadline:chosenDue,duration:Number(values.duration),categoryId:d.category,fixed:d.fixed});
     M.day=chosenDate;back();
   },"primary")],{scope:"task"+M.screen.id+(d.tick||"")});
 }
-register({today:agenda,tasks,task:taskEditor,
+register({today:agenda,tasks,task:taskEditor,focusReview,focusReceipt,focusHistory,
   calendar:d=>{
     const month=d.day.slice(0,7),start=month+"-01",first=new Date(start+"T12:00:00");
     const pendingDays=new Set(M.s.tasks.filter(t=>!t.done).map(t=>t.date));
@@ -237,7 +306,9 @@ register({today:agenda,tasks,task:taskEditor,
   themes:()=>page("外观",[btn("切换界面",themes)]),
   due:()=>page("逾期待办",[M.due.length?txt("需要换个时间吗？","heading"):txt("已全部处理。","quiet"),...M.due.map(t=>card(pair(t.title,schedule(t),()=>go("task",{t,move:true}),"改时间"),
     row(btn("15 分钟后提醒",()=>{remember(t,Date.now()+900000);sync();},"soft"),btn("跳过提醒",()=>{remember(t,"skip");sync();},"quiet"))))]),
-  timer:({t})=>page("设置专注",[txt(t.title,"heading"),field("minutes","专注分钟数",taskFocusMinutes(t),"number")],
+  timer:({t})=>page("设置专注",[txt(t.title,"heading"),
+    !progress(t).next&&txt("已达到原估时，可以追加一轮，或回到清单标记完成。","quiet"),
+    field("minutes","专注分钟数",progress(t).next||10,"number")],
    [btn("开始专注",v=>start(t,v.minutes),"primary")]),
   plan:({day})=>page("重新安排",[field("from","开始时间",day===date()?nextSlot(0).time:"09:00"),field("minutes","可用分钟数",45,"number")],
     [btn("预览安排",async v=>{const r=await act("plan.preview",{day,from:v.from,minutes:Number(v.minutes)});if(r.proposal)go("proposal",{id:r.proposal.id});},"primary")]),

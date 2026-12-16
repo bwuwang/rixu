@@ -28,8 +28,8 @@ android {
         manifestPlaceholders = [appLabel: project.hasProperty('composePreview') ? '日序 · Compose 预览' : project.hasProperty('nativeVisualPreview') ? '日序 · 原生预览' : (project.hasProperty('designPreview') ? '日序 · 设计版' : '@string/app_name')]
         minSdk 26
         targetSdk 36
-        versionCode 21
-        versionName '1.2.1'
+        versionCode 23
+        versionName '1.2.3'
     }
 
     compileOptions {
